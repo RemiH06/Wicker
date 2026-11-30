@@ -1,0 +1,15 @@
+# Desarrollo: Elixir no está en Aerilate. Uso: docker compose run --rm dev mix test
+services:
+  dev:
+    image: elixir:1.18.4-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      # _build y deps en volúmenes: compilar sobre la carpeta de Windows es lento.
+      - build:/app/_build
+      - deps:/app/deps
+      - hex:/root/.mix
+volumes:
+  build:
+  deps:
+  hex:
