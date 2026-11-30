@@ -5,6 +5,14 @@ defmodule Wicker.Turno do
   Al liberarse el turno entra la petición en espera del nivel más alto y,
   dentro del mismo nivel, la más vieja. Lo que ya corre no se interrumpe.
 
+  Ventana de gracia: cuando suelta el turno un nivel que no es el más bajo y no
+  hay nadie de su nivel o más arriba esperando, el turno queda guardado
+  `gracia` ms para ese nivel o uno más alto. Un cliente de varios turnos (un
+  Baker, una cola de `analizar`) tarda milisegundos entre una respuesta y la
+  siguiente petición; sin la gracia, en ese hueco entra un bajo y le hace
+  esperar una respuesta entera. Es la idea del planificador anticipatorio de
+  discos. Costo: hasta `gracia` ms de GPU quieta cuando el alto no vuelve.
+
   Quien tiene el turno lo suelta cuando llama-swap terminó de responder, no
   cuando el cliente se desconecta: cancelar del lado del cliente no libera al
   servidor. Si el proceso que lo tiene muere, el turno se libera solo.
@@ -12,9 +20,11 @@ defmodule Wicker.Turno do
   use GenServer
 
   @niveles [:alto, :medio, :bajo]
+  @gracia 300
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, :ok, name: Keyword.get(opts, :name, __MODULE__))
+    {nombre, opts} = Keyword.pop(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, Keyword.get(opts, :gracia, @gracia), name: nombre)
   end
 
   @doc "Bloquea hasta que el proceso que llama tiene el turno."
@@ -28,35 +38,38 @@ defmodule Wicker.Turno do
   end
 
   @impl true
-  def init(:ok) do
-    {:ok, %{actual: nil, filas: Map.new(@niveles, &{&1, :queue.new()})}}
+  def init(gracia) when is_integer(gracia) and gracia >= 0 do
+    # actual: nil o {pid, mref, nivel}. reservado: nil o {nivel, ficha} mientras corre la gracia.
+    {:ok,
+     %{actual: nil, reservado: nil, gracia: gracia, filas: Map.new(@niveles, &{&1, :queue.new()})}}
   end
 
   @impl true
-  def handle_call({:pedir, _nivel}, {pid, _}, %{actual: {pid, _}} = s) do
+  def handle_call({:pedir, _nivel}, {pid, _}, %{actual: {pid, _, _}} = s) do
     # Pedirlo dos veces dejaría al proceso esperándose a sí mismo para siempre.
     {:reply, {:error, :ya_tienes_turno}, s}
   end
 
-  def handle_call({:pedir, _nivel}, {pid, _}, %{actual: nil} = s) do
-    {:reply, :ok, %{s | actual: {pid, Process.monitor(pid)}}}
+  def handle_call({:pedir, nivel}, {pid, _} = from, %{actual: nil} = s) do
+    if alcanza?(nivel, s.reservado) do
+      {:reply, :ok, %{s | actual: {pid, Process.monitor(pid), nivel}, reservado: nil}}
+    else
+      formar(s, nivel, from)
+    end
   end
 
-  def handle_call({:pedir, nivel}, {pid, _} = from, s) do
-    mref = Process.monitor(pid)
-    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref}, &1))}
-  end
+  def handle_call({:pedir, nivel}, from, s), do: formar(s, nivel, from)
 
-  def handle_call(:soltar, {pid, _}, %{actual: {pid, mref}} = s) do
+  def handle_call(:soltar, {pid, _}, %{actual: {pid, mref, nivel}} = s) do
     Process.demonitor(mref, [:flush])
-    {:reply, :ok, siguiente(%{s | actual: nil})}
+    {:reply, :ok, liberar(s, nivel)}
   end
 
   def handle_call(:soltar, _from, s), do: {:reply, {:error, :sin_turno}, s}
 
   @impl true
-  def handle_info({:DOWN, mref, :process, _pid, _}, %{actual: {_, mref}} = s) do
-    {:noreply, siguiente(%{s | actual: nil})}
+  def handle_info({:DOWN, mref, :process, _pid, _}, %{actual: {_, mref, nivel}} = s) do
+    {:noreply, liberar(s, nivel)}
   end
 
   # Murió alguien que esperaba (el cliente se rindió): sale de su fila.
@@ -65,15 +78,56 @@ defmodule Wicker.Turno do
     {:noreply, %{s | filas: filas}}
   end
 
+  # La ficha distingue esta gracia de una vieja cuyo aviso llegó tarde.
+  def handle_info({:fin_gracia, ficha}, %{reservado: {_, ficha}} = s) do
+    {:noreply, siguiente(%{s | reservado: nil})}
+  end
+
+  def handle_info({:fin_gracia, _vieja}, s), do: {:noreply, s}
+
+  defp formar(s, nivel, {pid, _} = from) do
+    mref = Process.monitor(pid)
+    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref}, &1))}
+  end
+
+  defp liberar(s, nivel) do
+    s = %{s | actual: nil}
+
+    espera = primero(s)
+
+    cond do
+      not gracia?(s, nivel) -> siguiente(s)
+      espera != nil and alcanza?(espera, {nivel, nil}) -> siguiente(s)
+      true -> reservar(s, nivel)
+    end
+  end
+
+  defp gracia?(s, nivel), do: s.gracia > 0 and nivel != List.last(@niveles)
+
+  defp reservar(s, nivel) do
+    ficha = make_ref()
+    Process.send_after(self(), {:fin_gracia, ficha}, s.gracia)
+    %{s | reservado: {nivel, ficha}}
+  end
+
+  # Sin reserva entra cualquiera; con reserva, su nivel o uno más alto.
+  defp alcanza?(_nivel, nil), do: true
+  defp alcanza?(nivel, {reservado, _}), do: rango(nivel) <= rango(reservado)
+
+  defp rango(nivel), do: Enum.find_index(@niveles, &(&1 == nivel))
+
+  # El nivel más alto con alguien esperando, o nil.
+  defp primero(s), do: Enum.find(@niveles, &(not :queue.is_empty(s.filas[&1])))
+
   defp siguiente(s) do
-    case Enum.find(@niveles, &(not :queue.is_empty(s.filas[&1]))) do
+    case primero(s) do
       nil ->
         s
 
       nivel ->
         {{:value, {{pid, _} = from, mref}}, resto} = :queue.out(s.filas[nivel])
         GenServer.reply(from, :ok)
-        %{s | actual: {pid, mref}, filas: %{s.filas | nivel => resto}}
+        %{s | actual: {pid, mref, nivel}, filas: %{s.filas | nivel => resto}}
     end
   end
 end

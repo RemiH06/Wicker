@@ -2,7 +2,8 @@ defmodule Wicker.LlamaFalso do
   @moduledoc """
   llama-swap de mentiras para las pruebas. Opciones:
 
-  - `:avisar`: pid que recibe `{:llama, :inicio, etiqueta, auth}` y `{:llama, :fin, etiqueta}`.
+  - `:avisar`: pid que recibe `{:llama, :inicio, etiqueta, auth}`, `{:llama, :cuerpo, etiqueta, peticion}`
+    y `{:llama, :fin, etiqueta}`.
   - `:fichas` y `:retardo` (ms antes de cada ficha) para el streaming.
 
   La etiqueta es el contenido del primer mensaje, y cada ficha lo repite: así
@@ -29,6 +30,7 @@ defmodule Wicker.LlamaFalso do
     peticion = JSON.decode!(cuerpo)
     etiqueta = get_in(peticion, ["messages", Access.at(0), "content"])
     avisar(o, {:llama, :inicio, etiqueta, get_req_header(conn, "authorization")})
+    avisar(o, {:llama, :cuerpo, etiqueta, peticion})
 
     conn =
       if peticion["stream"] do

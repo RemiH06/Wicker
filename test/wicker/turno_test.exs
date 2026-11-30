@@ -4,8 +4,9 @@ defmodule Wicker.TurnoTest do
   import Wicker.Prueba
   alias Wicker.Turno
 
+  # Sin gracia salvo que la prueba la pida con `@tag gracia: ms`.
   setup context do
-    {:ok, t: start_supervised!({Turno, name: context.test})}
+    {:ok, t: start_supervised!({Turno, name: context.test, gracia: context[:gracia] || 0})}
   end
 
   # Un cliente que pide el turno, avisa cuando entra y lo suelta cuando se le dice.
@@ -97,6 +98,102 @@ defmodule Wicker.TurnoTest do
     send(corriendo, :suelta)
     refute_receive {:entra, :rendido}, 50
     assert Turno.pedir(t, :bajo) == :ok
+  end
+
+  @tag gracia: 100
+  test "gracia: un alto que vuelve dentro de la ventana entra antes que el bajo en espera",
+       %{t: t} do
+    alto1 = cliente(t, :alto, :alto1)
+    assert_receive {:entra, :alto1}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    send(alto1, :suelta)
+    refute_receive {:entra, :bajo}, 30
+    alto2 = cliente(t, :alto, :alto2)
+    assert_receive {:entra, :alto2}
+
+    send(alto2, :suelta)
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100
+  test "gracia: si el alto no vuelve, el bajo entra al cerrarse la ventana", %{t: t} do
+    alto = cliente(t, :alto, :alto)
+    assert_receive {:entra, :alto}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    send(alto, :suelta)
+    refute_receive {:entra, :bajo}, 60
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100
+  test "gracia: un bajo que llega con el turno libre dentro de la ventana también espera",
+       %{t: t} do
+    :ok = Turno.pedir(t, :alto)
+    :ok = Turno.soltar(t)
+
+    bajo = cliente(t, :bajo, :bajo)
+    refute_receive {:entra, :bajo}, 60
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100
+  test "gracia: un medio no entra en la ventana de un alto", %{t: t} do
+    :ok = Turno.pedir(t, :alto)
+    :ok = Turno.soltar(t)
+
+    medio = cliente(t, :medio, :medio)
+    refute_receive {:entra, :medio}, 60
+    assert_receive {:entra, :medio}, 500
+    send(medio, :suelta)
+  end
+
+  @tag gracia: 1000
+  test "gracia: al soltar el nivel más bajo no hay ventana", %{t: t} do
+    bajo1 = cliente(t, :bajo, :bajo1)
+    assert_receive {:entra, :bajo1}
+    bajo2 = cliente(t, :bajo, :bajo2)
+    espera_fila(t, 1)
+
+    send(bajo1, :suelta)
+    assert_receive {:entra, :bajo2}, 100
+    send(bajo2, :suelta)
+  end
+
+  @tag gracia: 100
+  test "gracia: también se abre si muere el alto que tenía el turno", %{t: t} do
+    alto = cliente(t, :alto, :alto)
+    assert_receive {:entra, :alto}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    Process.exit(alto, :kill)
+    refute_receive {:entra, :bajo}, 60
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 50
+  test "gracia: el aviso de una ventana vieja no adelanta a nadie", %{t: t} do
+    # Primera ventana: la cierra un alto que vuelve. Su aviso llega mientras ese alto corre
+    # y no debe soltarle el turno a nadie.
+    :ok = Turno.pedir(t, :alto)
+    :ok = Turno.soltar(t)
+    otro = cliente(t, :alto, :otro)
+    assert_receive {:entra, :otro}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    refute_receive {:entra, :bajo}, 120
+    send(otro, :suelta)
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
   end
 
   test "soltar sin tener el turno es un error", %{t: t} do

@@ -4,4 +4,8 @@ config :wicker,
   llama_swap: System.get_env("WICKER_LLAMA_SWAP", "http://127.0.0.1:8090"),
   # Llave de llama-swap. Sin ella, Wicker reenvía la cabecera Authorization del cliente.
   llave: System.get_env("WICKER_LLAMA_SWAP_LLAVE"),
-  registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl")
+  registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl"),
+  # Ventana de gracia del turno (ver Wicker.Turno). 0 la apaga.
+  gracia_ms: String.to_integer(System.get_env("WICKER_GRACIA_MS", "300")),
+  # Tope de fichas de salida por nivel (RF-03). 1024 fichas son ~30 s de Qwen en `media`.
+  topes: [bajo: String.to_integer(System.get_env("WICKER_TOPE_BAJO", "1024"))]

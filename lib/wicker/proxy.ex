@@ -18,6 +18,7 @@ defmodule Wicker.Proxy do
   @espera_pedazo :timer.minutes(10)
   # Solo se guarda la respuesta completa (para leer `usage`) si no es SSE y cabe aquí.
   @limite_respuesta 1_000_000
+  @claves_tope ~w(max_tokens max_completion_tokens n_predict)
   @no_reenviar ~w(content-length transfer-encoding connection keep-alive)
 
   def modelos(conn, o) do
@@ -44,6 +45,8 @@ defmodule Wicker.Proxy do
   end
 
   defp reenviar(conn, cuerpo, o) do
+    cuerpo = acotar(cuerpo, o.tope)
+
     peticion =
       Finch.build(:post, o.llama_swap <> "/v1/chat/completions", cabeceras(conn, o), cuerpo)
 
@@ -190,6 +193,24 @@ defmodule Wicker.Proxy do
       {:wicker, :cerrado} -> true
     after
       0 -> false
+    end
+  end
+
+  # Tope de fichas de salida de la entrada (RF-03): acota cuánto puede hacer esperar un
+  # turno bajo a los de arriba. Se pisan las tres claves porque llama-server lee
+  # `n_predict` antes que `max_tokens`; si el cliente pidió menos, se respeta lo suyo.
+  # Un cuerpo que no es un objeto JSON pasa igual: llama-swap no sabría a qué modelo mandarlo.
+  defp acotar(cuerpo, nil), do: cuerpo
+
+  defp acotar(cuerpo, tope) do
+    case JSON.decode(cuerpo) do
+      {:ok, %{} = p} ->
+        pedido = for k <- @claves_tope, n = p[k], is_integer(n) and n > 0, do: n
+        n = Enum.min([tope | pedido])
+        p |> Map.merge(Map.new(@claves_tope, &{&1, n})) |> JSON.encode!()
+
+      _ ->
+        cuerpo
     end
   end
 

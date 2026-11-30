@@ -6,17 +6,21 @@ defmodule Wicker.Application do
   def start(_type, _args) do
     comun = Application.get_all_env(:wicker) |> Keyword.take([:llama_swap, :llave, :registro])
 
+    topes = Application.get_env(:wicker, :topes, [])
+
     entradas =
       for {nivel, puerto} <- Application.fetch_env!(:wicker, :entradas) do
+        opts = [nivel: nivel, tope: topes[nivel]] ++ comun
+
         Supervisor.child_spec(
-          {Bandit, plug: {Wicker.Router, [nivel: nivel] ++ comun}, port: puerto},
+          {Bandit, plug: {Wicker.Router, opts}, port: puerto},
           id: {:entrada, nivel}
         )
       end
 
     children =
       [
-        Wicker.Turno,
+        {Wicker.Turno, gracia: Application.fetch_env!(:wicker, :gracia_ms)},
         {Finch, name: Wicker.Finch},
         {Task.Supervisor, name: Wicker.Tareas}
       ] ++ entradas

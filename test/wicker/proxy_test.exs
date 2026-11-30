@@ -30,12 +30,10 @@ defmodule Wicker.ProxyTest do
     )
   end
 
-  defp cuerpo(etiqueta, stream) do
-    JSON.encode!(%{
-      model: "principal",
-      stream: stream,
-      messages: [%{role: "user", content: etiqueta}]
-    })
+  defp cuerpo(etiqueta, stream, extra \\ %{}) do
+    %{model: "principal", stream: stream, messages: [%{role: "user", content: etiqueta}]}
+    |> Map.merge(extra)
+    |> JSON.encode!()
   end
 
   # Status y pedazos, cada uno con los ms que tardó en llegar desde que se mandó la petición.
@@ -47,7 +45,7 @@ defmodule Wicker.ProxyTest do
         :post,
         url <> "/v1/chat/completions",
         cabeceras,
-        cuerpo(etiqueta, Keyword.get(opts, :stream, true))
+        cuerpo(etiqueta, Keyword.get(opts, :stream, true), Keyword.get(opts, :extra, %{}))
       )
 
     t0 = System.monotonic_time(:millisecond)
@@ -211,6 +209,39 @@ defmodule Wicker.ProxyTest do
 
     pedir(wicker(ctx, llama, :alto), "sin", cliente)
     assert_receive {:llama, :inicio, "sin", ["Bearer del-cliente"]}, 1000
+  end
+
+  test "RF-03: la entrada con tope acota las fichas y respeta un pedido menor", ctx do
+    llama = falso()
+    url = wicker(ctx, llama, :bajo, tope: 100)
+    fichas = fn p -> Map.take(p, ~w(max_tokens max_completion_tokens n_predict)) end
+    todas = fn n -> %{"max_tokens" => n, "max_completion_tokens" => n, "n_predict" => n} end
+
+    pedir(url, "sin", stream: false)
+    assert_receive {:llama, :cuerpo, "sin", p}, 1000
+    assert fichas.(p) == todas.(100)
+
+    pedir(url, "menos", stream: false, extra: %{max_tokens: 50})
+    assert_receive {:llama, :cuerpo, "menos", p}, 1000
+    assert fichas.(p) == todas.(50)
+
+    # llama-server lee `n_predict` antes que `max_tokens`: no sirve para brincarse el tope.
+    pedir(url, "brinco", stream: false, extra: %{max_tokens: 10, n_predict: 5000})
+    assert_receive {:llama, :cuerpo, "brinco", p}, 1000
+    assert fichas.(p) == todas.(10)
+
+    pedir(url, "infinito", stream: false, extra: %{n_predict: -1})
+    assert_receive {:llama, :cuerpo, "infinito", p}, 1000
+    assert fichas.(p) == todas.(100)
+  end
+
+  test "sin tope, el cuerpo llega tal cual", ctx do
+    url = wicker(ctx, falso(), :alto)
+
+    pedir(url, "alto", stream: false, extra: %{n_predict: -1})
+    assert_receive {:llama, :cuerpo, "alto", p}, 1000
+    assert p["n_predict"] == -1
+    refute Map.has_key?(p, "max_tokens")
   end
 
   test "RNF-01: Wicker suma menos de 50 ms a la primera ficha", ctx do

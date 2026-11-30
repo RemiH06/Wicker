@@ -12,7 +12,7 @@ defmodule Wicker.Router do
   def init(opts) do
     %{nivel: _, llama_swap: _, registro: _} =
       Map.merge(
-        %{turno: Wicker.Turno, finch: Wicker.Finch, tareas: Wicker.Tareas, llave: nil},
+        %{turno: Wicker.Turno, finch: Wicker.Finch, tareas: Wicker.Tareas, llave: nil, tope: nil},
         Map.new(opts)
       )
   end
