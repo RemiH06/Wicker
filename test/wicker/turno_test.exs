@@ -1,6 +1,7 @@
 defmodule Wicker.TurnoTest do
   use ExUnit.Case, async: true
 
+  import Wicker.Prueba
   alias Wicker.Turno
 
   setup context do
@@ -19,17 +20,6 @@ defmodule Wicker.TurnoTest do
         :suelta -> :ok = Turno.soltar(t)
       end
     end)
-  end
-
-  # Espera a que haya `n` peticiones formadas, para fijar el orden de llegada.
-  defp espera_fila(t, n, intentos \\ 100) do
-    formadas = :sys.get_state(t).filas |> Map.values() |> Enum.map(&:queue.len/1) |> Enum.sum()
-
-    cond do
-      formadas == n -> :ok
-      intentos == 0 -> flunk("esperaba #{n} en fila, hay #{formadas}")
-      true -> Process.sleep(5) && espera_fila(t, n, intentos - 1)
-    end
   end
 
   test "con el turno libre, entra al momento", %{t: t} do

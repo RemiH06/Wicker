@@ -1,0 +1,234 @@
+defmodule Wicker.ProxyTest do
+  use ExUnit.Case, async: true
+
+  import Wicker.Prueba
+  alias Wicker.Turno
+
+  setup context do
+    # Nombre aleatorio y no `unique_integer`: ese se repite entre corridas, y una tarea
+    # que anota después del `on_exit` deja el archivo para la siguiente.
+    nombre = Base.url_encode64(:crypto.strong_rand_bytes(9))
+    registro = Path.join(System.tmp_dir!(), "wicker-#{nombre}.jsonl")
+    on_exit(fn -> File.rm(registro) end)
+    {:ok, turno: start_supervised!({Turno, name: context.test}), registro: registro}
+  end
+
+  defp escuchar(plug) do
+    spec = {Bandit, plug: plug, port: 0, ip: :loopback, startup_log: false}
+    pid = start_supervised!(Supervisor.child_spec(spec, id: make_ref()))
+    {:ok, {_, puerto}} = ThousandIsland.listener_info(pid)
+    "http://127.0.0.1:#{puerto}"
+  end
+
+  defp falso(opts \\ []),
+    do: escuchar({Wicker.LlamaFalso, Keyword.put_new(opts, :avisar, self())})
+
+  defp wicker(ctx, llama, nivel, extra \\ []) do
+    escuchar(
+      {Wicker.Router,
+       [nivel: nivel, llama_swap: llama, turno: ctx.turno, registro: ctx.registro] ++ extra}
+    )
+  end
+
+  defp cuerpo(etiqueta, stream) do
+    JSON.encode!(%{
+      model: "principal",
+      stream: stream,
+      messages: [%{role: "user", content: etiqueta}]
+    })
+  end
+
+  # Status y pedazos, cada uno con los ms que tardó en llegar desde que se mandó la petición.
+  defp pedir(url, etiqueta, opts \\ []) do
+    cabeceras = [{"content-type", "application/json"} | Keyword.get(opts, :cabeceras, [])]
+
+    peticion =
+      Finch.build(
+        :post,
+        url <> "/v1/chat/completions",
+        cabeceras,
+        cuerpo(etiqueta, Keyword.get(opts, :stream, true))
+      )
+
+    t0 = System.monotonic_time(:millisecond)
+
+    {:ok, r} =
+      Finch.stream(peticion, Wicker.Finch, %{status: nil, pedazos: []}, fn
+        {:status, s}, acc ->
+          %{acc | status: s}
+
+        {:data, d}, acc ->
+          %{acc | pedazos: [{System.monotonic_time(:millisecond) - t0, d} | acc.pedazos]}
+
+        _, acc ->
+          acc
+      end)
+
+    %{r | pedazos: Enum.reverse(r.pedazos)}
+  end
+
+  defp texto(r), do: r.pedazos |> Enum.map(&elem(&1, 1)) |> IO.iodata_to_binary()
+
+  # La tarea anota después de cerrar la respuesta: se espera a que aparezcan las líneas.
+  defp lineas(ruta, n, intentos \\ 100) do
+    ls = with {:ok, t} <- File.read(ruta), do: String.split(t, "\n", trim: true), else: (_ -> [])
+
+    cond do
+      length(ls) >= n -> Enum.map(ls, &JSON.decode!/1)
+      intentos == 0 -> flunk("esperaba #{n} líneas en el registro, hay #{length(ls)}")
+      true -> Process.sleep(10) && lineas(ruta, n, intentos - 1)
+    end
+  end
+
+  test "RF-02: sin streaming, la respuesta llega idéntica a la de llama-swap", ctx do
+    llama = falso()
+    via = pedir(wicker(ctx, llama, :alto), "hola", stream: false)
+
+    assert via.status == 200
+    assert texto(via) == texto(pedir(llama, "hola", stream: false))
+  end
+
+  test "RF-02: con streaming, cada evento sale en cuanto llega y el texto es idéntico", ctx do
+    llama = falso(fichas: 3, retardo: 100)
+    via = pedir(wicker(ctx, llama, :alto), "hola")
+
+    assert via.status == 200
+    assert texto(via) == texto(pedir(llama, "hola"))
+    {primero, _} = hd(via.pedazos)
+    {ultimo, _} = List.last(via.pedazos)
+
+    assert ultimo - primero >= 150,
+           "los pedazos llegaron juntos: #{inspect(Enum.map(via.pedazos, &elem(&1, 0)))}"
+  end
+
+  test "RF-00: un bajo que llegó antes espera a un alto que entra por otro puerto", ctx do
+    llama = falso(fichas: 2, retardo: 100)
+    alto = wicker(ctx, llama, :alto)
+    bajo = wicker(ctx, llama, :bajo)
+
+    ocupa = Task.async(fn -> pedir(bajo, "ocupa") end)
+    assert_receive {:llama, :inicio, "ocupa", _}, 1000
+    b = Task.async(fn -> pedir(bajo, "bajo") end)
+    espera_fila(ctx.turno, 1)
+    a = Task.async(fn -> pedir(alto, "alto") end)
+    espera_fila(ctx.turno, 2)
+
+    assert_receive {:llama, :inicio, "alto", _}, 1000
+    refute_received {:llama, :inicio, "bajo", _}
+    assert_receive {:llama, :inicio, "bajo", _}, 1000
+    Task.await_many([ocupa, b, a])
+
+    niveles = lineas(ctx.registro, 3) |> Enum.map(& &1["nivel"]) |> Enum.sort()
+    assert niveles == ["alto", "bajo", "bajo"]
+  end
+
+  test "si el cliente se va, el turno sigue ocupado hasta que llama-swap termina", ctx do
+    llama = falso(fichas: 5, retardo: 60)
+    url = wicker(ctx, llama, :alto)
+    %URI{port: puerto} = URI.parse(url)
+
+    {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", puerto, [:binary, active: false])
+    c = cuerpo("uno", true)
+
+    :ok =
+      :gen_tcp.send(s, [
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: wicker\r\ncontent-type: application/json\r\n",
+        "content-length: #{byte_size(c)}\r\n\r\n",
+        c
+      ])
+
+    {:ok, _} = :gen_tcp.recv(s, 0, 2000)
+    :ok = :gen_tcp.close(s)
+
+    dos = Task.async(fn -> pedir(url, "dos") end)
+    refute_receive {:llama, :inicio, "dos", _}, 100
+    assert_receive {:llama, :fin, "uno"}, 2000
+    assert_receive {:llama, :inicio, "dos", _}, 2000
+    Task.await(dos)
+
+    # Solo "uno" perdió a su cliente; las dos generaron sus 5 fichas completas.
+    lineas = lineas(ctx.registro, 2)
+    assert Enum.map(lineas, & &1["cliente_cerrado"]) |> Enum.sort() == [false, true]
+    assert Enum.all?(lineas, &(&1["fichas_salida"] == 5))
+  end
+
+  test "RF-07: el registro tiene los números pero no el texto de los mensajes", ctx do
+    url = wicker(ctx, falso(fichas: 3), :alto)
+    secreto = "zanahoria-secreta-123"
+
+    assert texto(pedir(url, secreto)) =~ secreto
+    assert texto(pedir(url, secreto, stream: false)) =~ secreto
+
+    # La tarea anota al terminar, así que el orden de las líneas no está garantizado.
+    lineas = lineas(ctx.registro, 2)
+    refute File.read!(ctx.registro) =~ secreto
+
+    for l <- lineas do
+      assert %{"nivel" => "alto", "modelo" => "principal", "estado" => 200} = l
+      assert l["cliente_cerrado"] == false
+      assert is_float(l["espera_s"]) and is_float(l["primera_s"])
+    end
+
+    # Con streaming salen de `timings` (3 fichas); sin streaming, de `usage` (2).
+    fichas = lineas |> Enum.map(&{&1["fichas_entrada"], &1["fichas_salida"]}) |> Enum.sort()
+    assert fichas == [{7, 2}, {7, 3}]
+  end
+
+  test "/v1/models responde aunque el turno esté ocupado", ctx do
+    url = wicker(ctx, falso(), :bajo)
+    :ok = Turno.pedir(ctx.turno, :alto)
+
+    {:ok, r} =
+      Finch.build(:get, url <> "/v1/models") |> Finch.request(Wicker.Finch, receive_timeout: 1000)
+
+    assert r.status == 200
+    assert r.body =~ "principal"
+  end
+
+  test "con llama-swap caído responde 502 y suelta el turno", ctx do
+    url = wicker(ctx, "http://127.0.0.1:1", :alto)
+
+    assert pedir(url, "hola", stream: false).status == 502
+    assert Turno.pedir(ctx.turno, :bajo) == :ok
+  end
+
+  test "una ruta que Wicker no atiende da 404 sin tocar llama-swap", ctx do
+    url = wicker(ctx, falso(), :alto)
+
+    {:ok, r} =
+      Finch.build(:post, url <> "/v1/embeddings", [], "{}") |> Finch.request(Wicker.Finch)
+
+    assert r.status == 404
+    refute_received {:llama, _, _, _}
+  end
+
+  test "con llave propia, Wicker reemplaza la del cliente; sin ella, la deja pasar", ctx do
+    llama = falso()
+    cliente = [cabeceras: [{"authorization", "Bearer del-cliente"}], stream: false]
+
+    pedir(wicker(ctx, llama, :alto, llave: "de-wicker"), "con", cliente)
+    assert_receive {:llama, :inicio, "con", ["Bearer de-wicker"]}, 1000
+
+    pedir(wicker(ctx, llama, :alto), "sin", cliente)
+    assert_receive {:llama, :inicio, "sin", ["Bearer del-cliente"]}, 1000
+  end
+
+  test "RNF-01: Wicker suma menos de 50 ms a la primera ficha", ctx do
+    llama = falso(fichas: 1)
+    url = wicker(ctx, llama, :alto)
+
+    mediana = fn base ->
+      Enum.map(1..20, fn _ -> pedir(base, "x").pedazos |> hd() |> elem(0) end)
+      |> Enum.sort()
+      |> Enum.at(10)
+    end
+
+    # Calienta las conexiones de los dos lados antes de medir.
+    mediana.(llama) && mediana.(url)
+    directo = mediana.(llama)
+    via = mediana.(url)
+
+    IO.puts("\nRNF-01: primera ficha directo #{directo} ms, por Wicker #{via} ms")
+    assert via - directo < 50
+  end
+end

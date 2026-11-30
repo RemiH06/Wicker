@@ -7,6 +7,7 @@ defmodule Wicker.MixProject do
       version: "0.1.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       deps: deps()
     ]
   end
@@ -18,8 +19,11 @@ defmodule Wicker.MixProject do
     ]
   end
 
-  # Plug, Bandit y Finch entran en la iteración 1b, con el proxy que los usa.
   defp deps do
-    []
+    [
+      {:plug, "~> 1.16"},
+      {:bandit, "~> 1.6"},
+      {:finch, "~> 0.19"}
+    ]
   end
 end
