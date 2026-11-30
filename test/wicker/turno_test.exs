@@ -196,6 +196,35 @@ defmodule Wicker.TurnoTest do
     send(bajo, :suelta)
   end
 
+  test "RF-04: quien espera de más sale de la fila con error y no se lleva el turno", %{t: t} do
+    :ok = Turno.pedir(t, :alto)
+    yo = self()
+    spawn(fn -> send(yo, {:bajo, Turno.pedir(t, :bajo, 50)}) end)
+
+    assert_receive {:bajo, {:error, :espera}}, 500
+    espera_fila(t, 0)
+    :ok = Turno.soltar(t)
+    # Si el bajo se hubiera quedado con el turno, esto se bloquearía.
+    assert Turno.pedir(t, :alto, 100) == :ok
+  end
+
+  test "RF-04: si entra antes de vencer, el vencimiento no lo saca", %{t: t} do
+    alto = cliente(t, :alto, :alto)
+    assert_receive {:entra, :alto}
+    yo = self()
+
+    spawn(fn ->
+      send(yo, {:bajo, Turno.pedir(t, :bajo, 100)})
+      Process.sleep(200)
+      send(yo, {:sigue, :sys.get_state(t).actual |> elem(0) == self()})
+    end)
+
+    espera_fila(t, 1)
+    send(alto, :suelta)
+    assert_receive {:bajo, :ok}, 500
+    assert_receive {:sigue, true}, 500
+  end
+
   test "soltar sin tener el turno es un error", %{t: t} do
     assert Turno.soltar(t) == {:error, :sin_turno}
   end

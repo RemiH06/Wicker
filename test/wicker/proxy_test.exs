@@ -51,9 +51,12 @@ defmodule Wicker.ProxyTest do
     t0 = System.monotonic_time(:millisecond)
 
     {:ok, r} =
-      Finch.stream(peticion, Wicker.Finch, %{status: nil, pedazos: []}, fn
+      Finch.stream(peticion, Wicker.Finch, %{status: nil, cabeceras: [], pedazos: []}, fn
         {:status, s}, acc ->
           %{acc | status: s}
+
+        {:headers, h}, acc ->
+          %{acc | cabeceras: h}
 
         {:data, d}, acc ->
           %{acc | pedazos: [{System.monotonic_time(:millisecond) - t0, d} | acc.pedazos]}
@@ -242,6 +245,76 @@ defmodule Wicker.ProxyTest do
     assert_receive {:llama, :cuerpo, "alto", p}, 1000
     assert p["n_predict"] == -1
     refute Map.has_key?(p, "max_tokens")
+  end
+
+  # Entrada baja como en producción: lista blanca y, si se pide, espera acotada.
+  defp baja(ctx, llama, extra \\ []),
+    do: wicker(ctx, llama, :bajo, [modelos: ["principal"]] ++ extra)
+
+  defp reintento(r), do: List.keyfind(r.cabeceras, "retry-after", 0) |> elem(1)
+
+  test "RF-05: con la marcha en ninguna, lo bajo da 503 al momento aunque haya fila", ctx do
+    url = baja(ctx, falso(horno: fn -> {"ninguna", []} end))
+    :ok = Turno.pedir(ctx.turno, :alto)
+
+    {ms, r} = :timer.tc(fn -> pedir(url, "hola", stream: false) end, :millisecond)
+    assert r.status == 503 and reintento(r) == "60"
+    assert ms < 1000
+    refute_received {:llama, :inicio, _, _}
+
+    assert [%{"estado" => 503, "rechazo" => "apagado", "nivel" => "bajo"}] =
+             lineas(ctx.registro, 1)
+  end
+
+  test "RF-05: un bajo no carga su modelo si otro ocupa la GPU; con la GPU vacía, sí", ctx do
+    r = pedir(baja(ctx, falso(horno: fn -> {"alta", ["qwen"]} end)), "saca", stream: false)
+    assert r.status == 503 and reintento(r) == "30"
+    refute_received {:llama, :inicio, "saca", _}
+
+    assert pedir(baja(ctx, falso(horno: fn -> {"alta", []} end)), "vacia", stream: false).status ==
+             200
+
+    assert pedir(baja(ctx, falso(horno: fn -> {"media", ["qwen"]} end)), "media", stream: false).status ==
+             200
+  end
+
+  test "RF-05: el horno se revisa otra vez al tomar el turno", ctx do
+    {:ok, horno} = Agent.start_link(fn -> {"alta", ["bonsai"]} end)
+    url = baja(ctx, falso(horno: fn -> Agent.get(horno, & &1) end))
+    :ok = Turno.pedir(ctx.turno, :alto)
+
+    t = Task.async(fn -> pedir(url, "tarde", stream: false) end)
+    espera_fila(ctx.turno, 1)
+    Agent.update(horno, fn _ -> {"ninguna", []} end)
+    :ok = Turno.soltar(ctx.turno)
+
+    assert Task.await(t).status == 503
+    refute_received {:llama, :inicio, "tarde", _}
+    # Soltó el turno al rechazar.
+    assert Turno.pedir(ctx.turno, :alto, 500) == :ok
+  end
+
+  test "la entrada baja rechaza modelos fuera de su lista y solo los muestra a ellos", ctx do
+    url = baja(ctx, falso())
+
+    r = pedir(url, "otro", stream: false, extra: %{model: "qwen"})
+    assert r.status == 403
+    refute_received {:llama, :horno}
+
+    {:ok, m} = Finch.build(:get, url <> "/v1/models") |> Finch.request(Wicker.Finch)
+    assert JSON.decode!(m.body)["data"] |> Enum.map(& &1["id"]) == ["principal"]
+  end
+
+  test "RF-04: un bajo que espera de más recibe 503 con Retry-After y no se queda el turno",
+       ctx do
+    url = baja(ctx, falso(), espera_max: 100)
+    :ok = Turno.pedir(ctx.turno, :alto)
+
+    {ms, r} = :timer.tc(fn -> pedir(url, "paciente", stream: false) end, :millisecond)
+    assert r.status == 503 and reintento(r) == "30"
+    assert ms >= 100 and ms < 1000
+    assert [%{"rechazo" => "espera"}] = lineas(ctx.registro, 1)
+    espera_fila(ctx.turno, 0)
   end
 
   test "RNF-01: Wicker suma menos de 50 ms a la primera ficha", ctx do

@@ -16,6 +16,11 @@ defmodule Wicker.Turno do
   Quien tiene el turno lo suelta cuando llama-swap terminó de responder, no
   cuando el cliente se desconecta: cancelar del lado del cliente no libera al
   servidor. Si el proceso que lo tiene muere, el turno se libera solo.
+
+  Espera acotada (RF-04): quien pide con `espera` en ms sale de la fila con
+  `{:error, :espera}` si en ese tiempo no le tocó. El vencimiento lo lleva este
+  proceso y no un timeout de `GenServer.call`: así no hay carrera entre vencer y
+  recibir el turno (o sale de la fila, o ya lo tiene).
   """
   use GenServer
 
@@ -27,9 +32,10 @@ defmodule Wicker.Turno do
     GenServer.start_link(__MODULE__, Keyword.get(opts, :gracia, @gracia), name: nombre)
   end
 
-  @doc "Bloquea hasta que el proceso que llama tiene el turno."
-  def pedir(server \\ __MODULE__, nivel) when nivel in @niveles do
-    GenServer.call(server, {:pedir, nivel}, :infinity)
+  @doc "Bloquea hasta que el proceso que llama tiene el turno, o hasta `espera` ms."
+  def pedir(server \\ __MODULE__, nivel, espera \\ :infinity)
+      when nivel in @niveles and (espera == :infinity or (is_integer(espera) and espera >= 0)) do
+    GenServer.call(server, {:pedir, nivel, espera}, :infinity)
   end
 
   @doc "Suelta el turno; solo lo puede soltar quien lo tiene."
@@ -45,20 +51,20 @@ defmodule Wicker.Turno do
   end
 
   @impl true
-  def handle_call({:pedir, _nivel}, {pid, _}, %{actual: {pid, _, _}} = s) do
+  def handle_call({:pedir, _nivel, _espera}, {pid, _}, %{actual: {pid, _, _}} = s) do
     # Pedirlo dos veces dejaría al proceso esperándose a sí mismo para siempre.
     {:reply, {:error, :ya_tienes_turno}, s}
   end
 
-  def handle_call({:pedir, nivel}, {pid, _} = from, %{actual: nil} = s) do
+  def handle_call({:pedir, nivel, espera}, {pid, _} = from, %{actual: nil} = s) do
     if alcanza?(nivel, s.reservado) do
       {:reply, :ok, %{s | actual: {pid, Process.monitor(pid), nivel}, reservado: nil}}
     else
-      formar(s, nivel, from)
+      formar(s, nivel, espera, from)
     end
   end
 
-  def handle_call({:pedir, nivel}, from, s), do: formar(s, nivel, from)
+  def handle_call({:pedir, nivel, espera}, from, s), do: formar(s, nivel, espera, from)
 
   def handle_call(:soltar, {pid, _}, %{actual: {pid, mref, nivel}} = s) do
     Process.demonitor(mref, [:flush])
@@ -74,8 +80,21 @@ defmodule Wicker.Turno do
 
   # Murió alguien que esperaba (el cliente se rindió): sale de su fila.
   def handle_info({:DOWN, mref, :process, _pid, _}, s) do
-    filas = Map.new(s.filas, fn {n, q} -> {n, :queue.filter(fn {_, r} -> r != mref end, q)} end)
-    {:noreply, %{s | filas: filas}}
+    {_, s} = sacar(s, mref)
+    {:noreply, s}
+  end
+
+  # Si ya no está en ninguna fila es que entró antes de vencer: no pasa nada.
+  def handle_info({:vencio, mref}, s) do
+    case sacar(s, mref) do
+      {nil, s} ->
+        {:noreply, s}
+
+      {from, s} ->
+        Process.demonitor(mref, [:flush])
+        GenServer.reply(from, {:error, :espera})
+        {:noreply, s}
+    end
   end
 
   # La ficha distingue esta gracia de una vieja cuyo aviso llegó tarde.
@@ -85,9 +104,20 @@ defmodule Wicker.Turno do
 
   def handle_info({:fin_gracia, _vieja}, s), do: {:noreply, s}
 
-  defp formar(s, nivel, {pid, _} = from) do
+  defp formar(s, nivel, espera, {pid, _} = from) do
     mref = Process.monitor(pid)
+    if espera != :infinity, do: Process.send_after(self(), {:vencio, mref}, espera)
     {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref}, &1))}
+  end
+
+  # Saca de su fila a quien espera con `mref`; devuelve su `from`, o nil si no estaba.
+  defp sacar(s, mref) do
+    Enum.reduce(s.filas, {nil, s}, fn {nivel, q}, {encontrado, s} ->
+      case Enum.find(:queue.to_list(q), fn {_, r} -> r == mref end) do
+        nil -> {encontrado, s}
+        {from, _} -> {from, put_in(s.filas[nivel], :queue.filter(fn {_, r} -> r != mref end, q))}
+      end
+    end)
   end
 
   defp liberar(s, nivel) do

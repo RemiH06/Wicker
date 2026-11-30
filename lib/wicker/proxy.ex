@@ -8,6 +8,15 @@ defmodule Wicker.Proxy do
   llama-swap terminó: cancelar del lado del cliente no libera al servidor.
   La tarea no está ligada a la conexión, así que eso vale también si Bandit
   mata el proceso de la conexión.
+
+  Entrada restringida (la que trae `modelos`, hoy la baja):
+  - Solo pide modelos de su lista blanca (`principal`): 403 a lo demás.
+  - RF-05: antes de formarse y otra vez con el turno en la mano (la marcha y lo
+    cargado cambian mientras espera) se revisa el horno. Marcha sin modelo para lo
+    pedido (`ninguna`): 503 al momento. Otro modelo cargado: 503, porque pedir el
+    suyo lo sacaría. Con la GPU vacía sí entra: cargar no saca a nadie.
+  - RF-04: si `espera_max` ms no le alcanzan para tomar el turno, 503.
+  Los 503 llevan `Retry-After`.
   """
   import Plug.Conn
 
@@ -20,15 +29,31 @@ defmodule Wicker.Proxy do
   @limite_respuesta 1_000_000
   @claves_tope ~w(max_tokens max_completion_tokens n_predict)
   @no_reenviar ~w(content-length transfer-encoding connection keep-alive)
+  # Segundos de `Retry-After`. Apagado: el vigilante sube de marcha tras 60 s de caber.
+  @reintento_apagado 60
+  @reintento_ocupado 30
 
   def modelos(conn, o) do
     peticion = Finch.build(:get, o.llama_swap <> "/v1/models", cabeceras(conn, o))
 
     case Finch.request(peticion, o.finch, receive_timeout: 30_000) do
-      {:ok, r} -> conn |> copiar_cabeceras(r.headers) |> send_resp(r.status, r.body)
+      {:ok, r} -> conn |> copiar_cabeceras(r.headers) |> send_resp(r.status, permitidos(r, o))
       {:error, _} -> error(conn, 502, "llama-swap no responde")
     end
   end
+
+  # Una entrada restringida solo ve los modelos que puede pedir (RF-02).
+  defp permitidos(%{status: 200, body: cuerpo}, %{modelos: modelos}) when is_list(modelos) do
+    case JSON.decode(cuerpo) do
+      {:ok, %{"data" => lista} = l} when is_list(lista) ->
+        JSON.encode!(%{l | "data" => Enum.filter(lista, &(&1["id"] in modelos))})
+
+      _ ->
+        cuerpo
+    end
+  end
+
+  defp permitidos(r, _o), do: r.body
 
   def completar(conn, o) do
     case read_body(conn, length: @limite_cuerpo) do
@@ -80,6 +105,11 @@ defmodule Wicker.Proxy do
         Process.demonitor(ref, [:flush])
         if conn.state == :unset, do: error(conn, 502, "llama-swap no responde"), else: conn
 
+      {:wicker, :rechazo, status, mensaje, reintento} ->
+        Process.demonitor(ref, [:flush])
+        conn = if reintento, do: put_resp_header(conn, "retry-after", "#{reintento}"), else: conn
+        error(conn, status, mensaje)
+
       {:DOWN, ^ref, :process, _, _} ->
         if conn.state == :unset, do: error(conn, 502, "falla interna de Wicker"), else: conn
     end
@@ -104,7 +134,102 @@ defmodule Wicker.Proxy do
   # Tarea: pide turno, habla con llama-swap, suelta el turno y anota.
   defp atender(conexion, peticion, modelo, o) do
     t0 = ahora()
-    :ok = Turno.pedir(o.turno, o.nivel)
+
+    case entrar(peticion, modelo, o) do
+      :ok ->
+        responder(conexion, peticion, modelo, o, t0)
+
+      {:rechazo, status, motivo, mensaje, reintento} ->
+        send(conexion, {:wicker, :rechazo, status, mensaje, reintento})
+
+        Registro.anotar(o.registro, %{
+          nivel: o.nivel,
+          modelo: modelo,
+          estado: status,
+          rechazo: motivo,
+          espera_s: segundos(ahora() - t0)
+        })
+    end
+  end
+
+  # Devuelve :ok con el turno tomado, o el rechazo sin él.
+  defp entrar(_peticion, _modelo, %{modelos: nil} = o), do: Turno.pedir(o.turno, o.nivel)
+
+  defp entrar(peticion, modelo, o) do
+    with :ok <- permitido(modelo, o),
+         :ok <- horno(peticion, modelo, o),
+         :ok <- turno(o),
+         # Con el turno en la mano: si ahora el horno dice que no, se suelta. Si dice :ok, el
+         # `with` lo devuelve tal cual por no casar con el patrón.
+         {:rechazo, _, _, _, _} = rechazo <- horno(peticion, modelo, o) do
+      Turno.soltar(o.turno)
+      rechazo
+    end
+  end
+
+  defp permitido(modelo, o) do
+    if modelo in o.modelos,
+      do: :ok,
+      else:
+        {:rechazo, 403, "modelo", "esta entrada solo atiende #{Enum.join(o.modelos, ", ")}", nil}
+  end
+
+  # shortcut: un cliente que se fue mientras esperaba igual recibe el turno (Bandit en HTTP/1 no
+  # avisa); `espera_max` acota cuánto puede pasar. Mejorar si se ven turnos bajos con `cliente_cerrado`.
+  defp turno(o) do
+    case Turno.pedir(o.turno, o.nivel, o.espera_max || :infinity) do
+      :ok ->
+        :ok
+
+      {:error, :espera} ->
+        {:rechazo, 503, "espera", "fila llena, intenta luego", @reintento_ocupado}
+    end
+  end
+
+  # RF-05: qué modelo atiende lo pedido en la marcha activa y si cargarlo sacaría a otro.
+  # Consulta con la misma llave que trae el cliente: sin ella, llama-swap da 401 y eso se devuelve.
+  defp horno(peticion, modelo, o) do
+    cabeceras = List.keydelete(peticion.headers, "content-type", 0)
+
+    with {:ok, perfiles} <- consultar("/api/profiles", cabeceras, o),
+         {:ok, corriendo} <- consultar("/running", cabeceras, o) do
+      activo = perfiles["active"]
+      pins = Enum.find_value(perfiles["profiles"] || [], %{}, &(&1["id"] == activo && &1["pins"]))
+      quiere = Map.get(pins || %{}, modelo, modelo)
+      cargados = for m <- corriendo["running"] || [], do: m["model"]
+
+      cond do
+        quiere == nil ->
+          {:rechazo, 503, "apagado", "horno apagado (marcha #{activo})", @reintento_apagado}
+
+        cargados == [] or quiere in cargados ->
+          :ok
+
+        true ->
+          {:rechazo, 503, "ocupado", "la GPU tiene otro modelo cargado", @reintento_ocupado}
+      end
+    end
+  end
+
+  defp consultar(ruta, cabeceras, o) do
+    peticion = Finch.build(:get, o.llama_swap <> ruta, cabeceras)
+
+    case Finch.request(peticion, o.finch, receive_timeout: 5_000) do
+      {:ok, %{status: 200, body: cuerpo}} ->
+        case JSON.decode(cuerpo) do
+          {:ok, %{} = datos} -> {:ok, datos}
+          _ -> {:rechazo, 502, "llama-swap", "llama-swap respondió algo que no es JSON", nil}
+        end
+
+      {:ok, r} ->
+        {:rechazo, r.status, "llama-swap", "llama-swap respondió #{r.status}", nil}
+
+      {:error, _} ->
+        {:rechazo, 502, "llama-swap", "llama-swap no responde", nil}
+    end
+  end
+
+  defp responder(conexion, peticion, modelo, o, t0) do
     t1 = ahora()
 
     acc = %{conexion: conexion, status: nil, sse: false, primera: nil, ultimo: nil, resto: ""}

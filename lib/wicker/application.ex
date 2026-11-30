@@ -7,10 +7,14 @@ defmodule Wicker.Application do
     comun = Application.get_all_env(:wicker) |> Keyword.take([:llama_swap, :llave, :registro])
 
     topes = Application.get_env(:wicker, :topes, [])
+    modelos = Application.get_env(:wicker, :modelos, [])
+    esperas = Application.get_env(:wicker, :esperas_ms, [])
 
     entradas =
       for {nivel, puerto} <- Application.fetch_env!(:wicker, :entradas) do
-        opts = [nivel: nivel, tope: topes[nivel]] ++ comun
+        opts =
+          [nivel: nivel, tope: topes[nivel], modelos: modelos[nivel], espera_max: esperas[nivel]] ++
+            comun
 
         Supervisor.child_spec(
           {Bandit, plug: {Wicker.Router, opts}, port: puerto},
