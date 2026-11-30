@@ -1,0 +1,31 @@
+# Contexto de Claude (local)
+CLAUDE.md
+steps.md
+plan.md
+
+# Secretos: llaves de clientes y de llama-swap, tokens de los bots
+.env
+.env.*
+!.env.example
+clientes.toml
+*.pem
+*.key
+
+# Elixir: compilados, dependencias y releases
+_build/
+deps/
+*.ez
+erl_crash.dump
+/cover/
+/doc/
+.elixir_ls/
+
+# Registro de uso (se genera al correr)
+log/
+
+# Sistema y editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.idea/
+.vscode/
