@@ -1,0 +1,70 @@
+# Open WebUI de externos (RF-08), en el WSL de Pixilate junto a Wicker. Aparte del de Remi: otra base,
+# otras cuentas, sin hojas ni conocimiento de Remi, y sin respaldo (decidido 2026-11-30: Remi no guarda
+# copia de lo que escriben otros; si se pierde el volumen, se pierden sus chats y se recrean las cuentas).
+#
+# Habla solo con la entrada baja de Wicker (wicker:8064, red `wicker`), nunca con llama-swap directo.
+# Solo loopback: lo publica el túnel de 29.Bakery/publicacion en mimbre.remlam.dev, con Access delante.
+# Sin `tailscale serve`: Remi no lo necesita en el tailnet (lo administra por túnel SSH).
+#
+# Secretos en ${HOME}/.config/wicker-externos.env (600, nunca en el repo):
+#   OPENAI_API_KEY=<contenido de ~\bakers\api-key-externos.txt de Pixilate>
+#   WEBUI_SECRET_KEY=<openssl rand -hex 32>
+#
+# Levantar (Wicker ya arriba, que crea la red): docker compose -f externos/compose.yaml up -d
+# Apagar lo público sin tirarlo: quitar la ruta de mimbre.remlam.dev en el panel de Cloudflare,
+# o docker compose -f externos/compose.yaml stop
+
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.12.4  # la misma que la de Remi; sin avisos de seguridad abiertos al 2026-11-30
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8065:8080"
+    env_file: ${HOME}/.config/wicker-externos.env
+    environment:
+      OPENAI_API_BASE_URL: http://wicker:8064/v1
+      ENABLE_OLLAMA_API: "false"
+      # Cuentas: la primera (admin) la crea Remi antes de publicar; las demás, desde Admin.
+      ENABLE_SIGNUP: "false"
+      DEFAULT_USER_ROLE: "pending"
+      # El admin no lee ni exporta los chats de los demás (nunca se guarda ni se mira contenido ajeno).
+      ENABLE_ADMIN_CHAT_ACCESS: "false"
+      ENABLE_ADMIN_EXPORT: "false"
+      # Superficie: nada que haga peticiones del servidor hacia fuera, ejecute código o abra conexiones
+      # propias del usuario. Lo que queda es chat y archivos adjuntos.
+      ENABLE_WEB_SEARCH: "false"
+      ENABLE_CODE_EXECUTION: "false"
+      ENABLE_CODE_INTERPRETER: "false"
+      ENABLE_IMAGE_GENERATION: "false"
+      ENABLE_DIRECT_CONNECTIONS: "false"
+      ENABLE_API_KEYS: "false"
+      ENABLE_COMMUNITY_SHARING: "false"
+      ENABLE_USER_WEBHOOKS: "false"
+      ENABLE_FORWARD_USER_INFO_HEADERS: "false"
+      # Cada tarea de fondo es otro turno bajo en la fila de Wicker: solo queda el título.
+      ENABLE_AUTOCOMPLETE_GENERATION: "false"
+      ENABLE_TAGS_GENERATION: "false"
+      ENABLE_FOLLOW_UP_GENERATION: "false"
+      ENABLE_RETRIEVAL_QUERY_GENERATION: "false"
+      RAG_EMBEDDING_MODEL: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+      # Detrás de Cloudflare: cookies solo por HTTPS (los navegadores las aceptan también en
+      # http://localhost, que es por donde entra Remi con túnel SSH).
+      # Ojo: casi todo lo de arriba se guarda en la base en el primer arranque; después manda Admin.
+      WEBUI_SESSION_COOKIE_SECURE: "true"
+      WEBUI_AUTH_COOKIE_SECURE: "true"
+      ANONYMIZED_TELEMETRY: "false"
+      DO_NOT_TRACK: "true"
+      SCARF_NO_ANALYTICS: "true"
+    networks: [wicker]
+    volumes:
+      - datos:/app/backend/data
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g  # el WSL tiene 16 GB repartidos; recién levantado ocupa 1.46 GB (2026-11-30)
+
+networks:
+  wicker:
+    external: true
+
+volumes:
+  datos:

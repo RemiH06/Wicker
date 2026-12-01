@@ -11,8 +11,13 @@ config :wicker,
   topes: [bajo: String.to_integer(System.get_env("WICKER_TOPE_BAJO", "1024"))],
   # Lista blanca de la entrada baja, separada por comas (RF-05). `principal` sigue a la marcha
   # (Bonsai en `alta`, Qwen en `media`), igual que los Bakers: casi siempre está cargado.
+  # `polymath` (Qwen abliterado, decidido 2026-11-30) también sigue a la marcha, pero no es lo
+  # que usan los Bakers: cargarlo con la GPU vacía le cuesta a Remi una recarga de Bonsai.
+  # Todo modelo de esta lista debe estar fijado en cada perfil de llama-swap; si no, en
+  # `ninguna` se cargaría igual.
   modelos: [
-    bajo: String.split(System.get_env("WICKER_MODELOS_BAJO", "principal"), ",", trim: true)
+    bajo:
+      String.split(System.get_env("WICKER_MODELOS_BAJO", "principal,polymath"), ",", trim: true)
   ],
   # Lo más que espera un bajo en la fila antes del 503 (RF-04).
   esperas_ms: [bajo: String.to_integer(System.get_env("WICKER_ESPERA_BAJO_S", "120")) * 1000]

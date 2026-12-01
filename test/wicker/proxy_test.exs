@@ -278,6 +278,23 @@ defmodule Wicker.ProxyTest do
              200
   end
 
+  test "RF-05: polymath sigue su pin de la marcha, como principal", ctx do
+    pedir_poly = fn horno, etiqueta ->
+      url = wicker(ctx, falso(horno: horno), :bajo, modelos: ["principal", "polymath"])
+      pedir(url, etiqueta, stream: false, extra: %{model: "polymath"})
+    end
+
+    # Con Bonsai cargado (lo de Remi) no lo saca; con la GPU vacía o ya cargado, entra.
+    assert pedir_poly.(fn -> {"alta", ["bonsai"]} end, "saca").status == 503
+    assert pedir_poly.(fn -> {"alta", []} end, "vacia").status == 200
+    assert pedir_poly.(fn -> {"media", ["abliterado-32k"]} end, "cargado").status == 200
+    # En ninguna no carga nada aunque la GPU esté vacía.
+    r = pedir_poly.(fn -> {"ninguna", []} end, "juego")
+    assert r.status == 503 and reintento(r) == "60"
+    refute_received {:llama, :inicio, "saca", _}
+    refute_received {:llama, :inicio, "juego", _}
+  end
+
   test "RF-05: el horno se revisa otra vez al tomar el turno", ctx do
     {:ok, horno} = Agent.start_link(fn -> {"alta", ["bonsai"]} end)
     url = baja(ctx, falso(horno: fn -> Agent.get(horno, & &1) end))
