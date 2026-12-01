@@ -7,19 +7,140 @@ defmodule Wicker.Clientes do
        {"nombre": "webui", "nivel": "bajo", "sha256": "<64 hex>",
         "por_minuto": 20, "fichas_dia": 200000}]
 
-  Las cuotas (RF-06) son opcionales: sin ellas no hay límite.
-  Una llave nueva: `k=$(openssl rand -hex 32); printf %s "$k" | sha256sum`.
+  Las cuotas (RF-06) son opcionales: sin ellas no hay límite. El nombre va en minúsculas, cifras,
+  `-` y `_` (hasta 40): termina en el registro y en las rutas de administración.
+  Una llave nueva a mano: `k=$(openssl rand -hex 32); printf %s "$k" | sha256sum`.
 
   SHA-256 sin sal basta porque las llaves son aleatorias de 256 bits: no hay diccionario que
   probar. Buscar por hash tampoco filtra nada por tiempos: comparar hashes no dice nada de la llave.
+
+  Es un proceso: la tabla vive en memoria y la administración la cambia sin reiniciar Wicker
+  (`crear/2`, `cambiar/3`, `revocar/2`). Cada cambio pasa por la misma validación que el arranque,
+  se escribe al archivo (temporal y `rename`, para que un corte no lo deje a medias) y solo
+  entonces cambia la tabla. Por el `rename`, en Docker se monta el directorio y no el archivo: un
+  montaje de archivo seguiría viendo el inodo viejo.
   """
+  use GenServer
 
   @campos ~w(nombre nivel sha256 por_minuto fichas_dia)
+  @cambiables ~w(nivel por_minuto fichas_dia)
+  @nombre ~r/\A[a-z0-9][a-z0-9_-]{0,39}\z/
+
+  def start_link(opts) do
+    {nombre, opts} = Keyword.pop(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :ruta), name: nombre)
+  end
+
+  @doc "El cliente de esa llave, o nil."
+  def buscar(server, llave), do: GenServer.call(server, {:buscar, hash(llave)})
+
+  @doc "Los clientes sin hash, por nombre."
+  def listar(server), do: GenServer.call(server, :listar)
+
+  @doc """
+  Crea un cliente con una llave nueva. `datos` trae `nombre`, `nivel` y las cuotas opcionales, con
+  llaves de texto como el JSON. Devuelve `{:ok, llave, cliente}`: la llave no se guarda en ningún
+  lado y no se puede volver a pedir.
+  """
+  def crear(server, datos), do: GenServer.call(server, {:crear, datos})
+
+  @doc "Cambia `nivel`, `por_minuto` o `fichas_dia`. Una cuota en nil la quita."
+  def cambiar(server, nombre, cambios), do: GenServer.call(server, {:cambiar, nombre, cambios})
+
+  @doc "Borra al cliente: su llave deja de servir en la siguiente petición."
+  def revocar(server, nombre), do: GenServer.call(server, {:revocar, nombre})
 
   @doc "Lee el archivo y devuelve un mapa de hash a cliente. Revienta si algo no cuadra."
   def leer!(ruta), do: ruta |> File.read!() |> JSON.decode!() |> validar!()
 
   def hash(llave), do: :crypto.hash(:sha256, llave) |> Base.encode16(case: :lower)
+
+  @impl true
+  def init(ruta), do: {:ok, %{ruta: ruta, tabla: leer!(ruta)}}
+
+  @impl true
+  def handle_call({:buscar, h}, _from, s), do: {:reply, s.tabla[h], s}
+
+  def handle_call(:listar, _from, s),
+    do: {:reply, s.tabla |> Map.values() |> Enum.sort_by(& &1.nombre), s}
+
+  def handle_call({:crear, datos}, _from, s) when is_map(datos) do
+    llave = :crypto.strong_rand_bytes(32) |> Base.encode16(case: :lower)
+    nuevo = datos |> sin_nulos() |> Map.put("sha256", hash(llave))
+
+    case guardar(s, [nuevo | archivo(s.tabla)]) do
+      {:ok, s} -> {:reply, {:ok, llave, s.tabla[hash(llave)]}, s}
+      error -> {:reply, error, s}
+    end
+  end
+
+  def handle_call({:cambiar, nombre, cambios}, _from, s) when is_map(cambios) do
+    sobran = Map.keys(cambios) -- @cambiables
+
+    case Enum.find(s.tabla, fn {_, c} -> c.nombre == nombre end) do
+      nil ->
+        {:reply, {:error, :no_existe}, s}
+
+      _ when sobran != [] ->
+        {:reply, {:error, "solo se cambian #{Enum.join(@cambiables, ", ")}"}, s}
+
+      {sha, c} ->
+        cambiado = Map.merge(a_json(sha, c), cambios) |> sin_nulos()
+
+        case guardar(s, [cambiado | archivo(Map.delete(s.tabla, sha))]) do
+          {:ok, s} -> {:reply, {:ok, s.tabla[sha]}, s}
+          error -> {:reply, error, s}
+        end
+    end
+  end
+
+  def handle_call({:revocar, nombre}, _from, s) do
+    case Enum.find(s.tabla, fn {_, c} -> c.nombre == nombre end) do
+      nil ->
+        {:reply, {:error, :no_existe}, s}
+
+      {sha, _} ->
+        case guardar(s, archivo(Map.delete(s.tabla, sha))) do
+          {:ok, s} -> {:reply, :ok, s}
+          error -> {:reply, error, s}
+        end
+    end
+  end
+
+  # `crear` o `cambiar` con algo que no es un mapa.
+  def handle_call(_otro, _from, s), do: {:reply, {:error, "se esperaba un objeto JSON"}, s}
+
+  # Valida la lista completa como al arrancar, la escribe y solo entonces la toma.
+  defp guardar(s, lista) do
+    tabla = validar!(lista)
+    temporal = s.ruta <> ".tmp"
+    contenido = lista |> Enum.sort_by(& &1["nombre"]) |> JSON.encode!()
+
+    with :ok <- File.write(temporal, contenido),
+         :ok <- File.chmod(temporal, 0o600),
+         :ok <- File.rename(temporal, s.ruta) do
+      {:ok, %{s | tabla: tabla}}
+    else
+      {:error, motivo} -> {:error, "no se pudo escribir el archivo de clientes: #{motivo}"}
+    end
+  rescue
+    e in ArgumentError -> {:error, String.replace_prefix(e.message, "clientes: ", "")}
+  end
+
+  defp archivo(tabla), do: Enum.map(tabla, fn {sha, c} -> a_json(sha, c) end)
+
+  defp a_json(sha, c) do
+    %{
+      "nombre" => c.nombre,
+      "nivel" => Atom.to_string(c.nivel),
+      "sha256" => sha,
+      "por_minuto" => c.por_minuto,
+      "fichas_dia" => c.fichas_dia
+    }
+    |> sin_nulos()
+  end
+
+  defp sin_nulos(mapa), do: Map.reject(mapa, fn {_, v} -> is_nil(v) end)
 
   defp validar!(lista) when is_list(lista) do
     clientes = Enum.map(lista, &cliente!/1)
@@ -47,6 +168,10 @@ defmodule Wicker.Clientes do
     niveles = Enum.map(Wicker.Turno.niveles(), &Atom.to_string/1)
 
     cond do
+      not (nombre =~ @nombre) ->
+        raise ArgumentError,
+              "clientes: nombre #{inspect(nombre)} inválido (minúsculas, cifras, - y _, hasta 40)"
+
       sobran != [] ->
         raise ArgumentError, "clientes: #{nombre} trae campos desconocidos #{inspect(sobran)}"
 

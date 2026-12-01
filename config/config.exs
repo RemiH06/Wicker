@@ -5,3 +5,7 @@ import Config
 # Las pruebas levantan sus propias entradas en puertos libres. (Va en un `if` y no
 # en un segundo `config`: Config mezcla las listas de palabras clave, no las reemplaza.)
 config :wicker, entradas: if(config_env() == :test, do: [], else: [alto: 8063, bajo: 8064])
+
+# Administración (Wicker.Admin) para el panel de Bakery: solo loopback del host, nunca publicada.
+# Se abre solo si además está WICKER_ADMIN_LLAVE.
+config :wicker, admin_puerto: if(config_env() == :test, do: nil, else: 8066)

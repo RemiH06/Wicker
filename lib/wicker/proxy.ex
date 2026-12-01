@@ -160,7 +160,8 @@ defmodule Wicker.Proxy do
     with :ok <- cuota(o), do: formarse(peticion, modelo, o)
   end
 
-  defp formarse(_peticion, _modelo, %{modelos: nil} = o), do: Turno.pedir(o.turno, o.nivel)
+  defp formarse(_peticion, _modelo, %{modelos: nil} = o),
+    do: Turno.pedir(o.turno, o.nivel, :infinity, nombre(o))
 
   defp formarse(peticion, modelo, o) do
     with :ok <- permitido(modelo, o),
@@ -199,7 +200,7 @@ defmodule Wicker.Proxy do
   # shortcut: un cliente que se fue mientras esperaba igual recibe el turno (Bandit en HTTP/1 no
   # avisa); `espera_max` acota cuánto puede pasar. Mejorar si se ven turnos bajos con `cliente_cerrado`.
   defp turno(o) do
-    case Turno.pedir(o.turno, o.nivel, o.espera_max || :infinity) do
+    case Turno.pedir(o.turno, o.nivel, o.espera_max || :infinity, nombre(o)) do
       :ok ->
         :ok
 
@@ -235,7 +236,9 @@ defmodule Wicker.Proxy do
     end
   end
 
-  defp consultar(ruta, cabeceras, o) do
+  @doc false
+  # También la usa Wicker.Admin para mostrar la marcha.
+  def consultar(ruta, cabeceras, o) do
     peticion = Finch.build(:get, o.llama_swap <> ruta, cabeceras)
 
     case Finch.request(peticion, o.finch, receive_timeout: 5_000) do

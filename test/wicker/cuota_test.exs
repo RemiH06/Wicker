@@ -44,4 +44,50 @@ defmodule Wicker.CuotaTest do
     assert {:error, :minuto, _} = Cuota.pasar(q, a, @medianoche)
     assert Enum.all?(1..5, fn _ -> Cuota.pasar(q, cliente(%{}), @medianoche) == :ok end)
   end
+
+  defp registro(lineas) do
+    ruta = Wicker.Prueba.temporal(".jsonl")
+    File.write!(ruta, ["no es json\n" | Enum.map(lineas, &[JSON.encode!(&1), ?\n])])
+    ruta
+  end
+
+  defp ts(unix), do: unix |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+  test "el uso sale del registro: hoy de Guadalajara y 7 días, rechazos aparte" do
+    ahora = @medianoche + 3600
+
+    ruta =
+      registro([
+        %{cliente: "a", ts: ts(@medianoche - 8 * 86_400), fichas_salida: 1000},
+        %{cliente: "a", ts: ts(@medianoche - 3600), fichas_entrada: 7, fichas_salida: 5},
+        %{ts: ts(@medianoche + 60), fichas_salida: 99},
+        %{cliente: "a", ts: ts(@medianoche + 60), fichas_entrada: 3, fichas_salida: 10},
+        %{cliente: "a", ts: ts(@medianoche + 120), rechazo: "cuota_minuto", estado: 429},
+        %{cliente: "b", ts: ts(@medianoche + 180), estado: "error", fichas_salida: nil}
+      ])
+
+    uso = Wicker.Uso.resumen(ruta, ahora)
+
+    assert uso["a"].hoy == %{
+             peticiones: 1,
+             rechazos: %{"cuota_minuto" => 1},
+             fichas_entrada: 3,
+             fichas_salida: 10,
+             ultima: ts(@medianoche + 120)
+           }
+
+    assert %{peticiones: 2, fichas_entrada: 10, fichas_salida: 15} = uso["a"].semana
+    assert %{peticiones: 1, fichas_salida: 0} = uso["b"].hoy
+    assert Map.keys(uso) == ["a", "b"]
+    assert Wicker.Uso.fichas_hoy(ruta, ahora) == %{"a" => 10, "b" => 0}
+  end
+
+  test "al arrancar, las fichas del día salen del registro: un reinicio no regala cuota" do
+    ahora = System.os_time(:second)
+    ruta = registro([%{cliente: "c", ts: ts(ahora), fichas_salida: 120}])
+    q = start_supervised!({Cuota, name: :"cuota reconstruida", registro: ruta}, id: :reconstruida)
+
+    assert {:error, :dia, _} = Cuota.pasar(q, cliente(%{fichas_dia: 100}), ahora)
+    assert Cuota.pasar(q, cliente(%{nombre: "otro", fichas_dia: 100}), ahora) == :ok
+  end
 end

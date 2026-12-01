@@ -7,6 +7,8 @@ config :wicker,
   # Archivo de clientes y sus llaves (RF-01, ver Wicker.Clientes). Va junto con la llave de arriba.
   clientes: System.get_env("WICKER_CLIENTES"),
   registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl"),
+  # Bearer del puerto de administración (ver Wicker.Admin). Sin ella, ese puerto no se abre.
+  admin_llave: System.get_env("WICKER_ADMIN_LLAVE"),
   # Ventana de gracia del turno (ver Wicker.Turno). 0 la apaga.
   gracia_ms: String.to_integer(System.get_env("WICKER_GRACIA_MS", "300")),
   # Tope de fichas de salida por nivel (RF-03). 1024 fichas son ~30 s de Qwen en `media`.

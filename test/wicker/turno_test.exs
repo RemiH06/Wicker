@@ -27,6 +27,27 @@ defmodule Wicker.TurnoTest do
     assert Turno.pedir(t, :bajo) == :ok
   end
 
+  test "el estado dice quién tiene el turno y quién espera, en orden", %{t: t} do
+    assert Turno.estado(t) == %{
+             actual: nil,
+             reservado: nil,
+             filas: %{alto: [], medio: [], bajo: []}
+           }
+
+    :ok = Turno.pedir(t, :alto, :infinity, "remi")
+
+    for {quien, n} <- [{"b1", 1}, {"b2", 2}] do
+      spawn(fn -> Turno.pedir(t, :bajo, :infinity, quien) end)
+      espera_fila(t, n)
+    end
+
+    assert Turno.estado(t) == %{
+             actual: %{nivel: :alto, quien: "remi"},
+             reservado: nil,
+             filas: %{alto: [], medio: [], bajo: ["b1", "b2"]}
+           }
+  end
+
   test "RF-03: al soltar un bajo, entra el alto aunque el otro bajo llegó antes", %{t: t} do
     corriendo = cliente(t, :bajo, :bajo1)
     assert_receive {:entra, :bajo1}

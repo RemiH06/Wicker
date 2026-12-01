@@ -7,10 +7,16 @@
 # La URL y la llave de llama-swap van en ${HOME}/.config/wicker.env (nunca en el repo):
 #   WICKER_LLAMA_SWAP=https://<pixilate>.<tailnet>.ts.net:8090
 #   WICKER_LLAMA_SWAP_LLAVE=<llave de llama-swap>
-#   WICKER_CLIENTES=/app/clientes.json
+#   WICKER_CLIENTES=/app/clientes/clientes.json
+#   WICKER_ADMIN_LLAVE=<secreto del puerto de administración, el mismo que tiene el panel de Bakery>
 # Los clientes y el hash de sus llaves (RF-01, formato en lib/wicker/clientes.ex) van en
-# ${HOME}/.config/wicker-clientes.json, 600: el contenedor corre con el mismo uid 1000.
-# Si el archivo falta, Docker monta un directorio vacío y Wicker no arranca: falla cerrado.
+# ${HOME}/.config/wicker-clientes/clientes.json (directorio 700, archivo 600): el contenedor corre
+# con el mismo uid 1000. Se monta el directorio y con escritura porque la administración reescribe
+# el archivo con un temporal y `rename`, y un montaje de archivo seguiría viendo el viejo.
+# Si el archivo falta, Wicker no arranca: falla cerrado.
+# - 8066 (administración, Wicker.Admin): solo loopback, para el panel de Bakery en el Windows de
+#   Pixilate (llega por el reenvío de localhost del WSL, con 127.0.0.1). Nunca `tailscale serve` ni
+#   túnel. También se alcanza desde la red `wicker`: por eso pide su propio secreto.
 #
 # Levantar: docker compose -f compose.prod.yaml up -d --build
 
@@ -22,6 +28,7 @@ services:
     ports:
       - "127.0.0.1:8063:8063"
       - "127.0.0.1:8064:8064"
+      - "127.0.0.1:8066:8066"
     env_file: ${HOME}/.config/wicker.env
     environment:
       # Cloudflare corta con 524 si el origen no manda el primer byte en 100 s, y Wicker no manda
@@ -31,7 +38,7 @@ services:
     networks: [wicker]
     volumes:
       - registro:/app/log
-      - ${HOME}/.config/wicker-clientes.json:/app/clientes.json:ro
+      - ${HOME}/.config/wicker-clientes:/app/clientes
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

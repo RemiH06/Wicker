@@ -35,11 +35,17 @@ defmodule Wicker.Turno do
   @doc "Los niveles, del más alto al más bajo."
   def niveles, do: @niveles
 
-  @doc "Bloquea hasta que el proceso que llama tiene el turno, o hasta `espera` ms."
-  def pedir(server \\ __MODULE__, nivel, espera \\ :infinity)
+  @doc """
+  Bloquea hasta que el proceso que llama tiene el turno, o hasta `espera` ms.
+  `quien` es solo una etiqueta (el nombre del cliente) para `estado/1`.
+  """
+  def pedir(server \\ __MODULE__, nivel, espera \\ :infinity, quien \\ nil)
       when nivel in @niveles and (espera == :infinity or (is_integer(espera) and espera >= 0)) do
-    GenServer.call(server, {:pedir, nivel, espera}, :infinity)
+    GenServer.call(server, {:pedir, nivel, espera, quien}, :infinity)
   end
+
+  @doc "Quién tiene el turno, para qué nivel está guardado y quién espera en cada fila, en orden."
+  def estado(server \\ __MODULE__), do: GenServer.call(server, :estado)
 
   @doc "Suelta el turno; solo lo puede soltar quien lo tiene."
   def soltar(server \\ __MODULE__) do
@@ -48,28 +54,39 @@ defmodule Wicker.Turno do
 
   @impl true
   def init(gracia) when is_integer(gracia) and gracia >= 0 do
-    # actual: nil o {pid, mref, nivel}. reservado: nil o {nivel, ficha} mientras corre la gracia.
+    # actual: nil o {pid, mref, nivel, quien}. reservado: nil o {nivel, ficha} mientras corre la gracia.
     {:ok,
      %{actual: nil, reservado: nil, gracia: gracia, filas: Map.new(@niveles, &{&1, :queue.new()})}}
   end
 
   @impl true
-  def handle_call({:pedir, _nivel, _espera}, {pid, _}, %{actual: {pid, _, _}} = s) do
+  def handle_call({:pedir, _nivel, _espera, _quien}, {pid, _}, %{actual: {pid, _, _, _}} = s) do
     # Pedirlo dos veces dejaría al proceso esperándose a sí mismo para siempre.
     {:reply, {:error, :ya_tienes_turno}, s}
   end
 
-  def handle_call({:pedir, nivel, espera}, {pid, _} = from, %{actual: nil} = s) do
+  def handle_call({:pedir, nivel, espera, quien}, {pid, _} = from, %{actual: nil} = s) do
     if alcanza?(nivel, s.reservado) do
-      {:reply, :ok, %{s | actual: {pid, Process.monitor(pid), nivel}, reservado: nil}}
+      {:reply, :ok, %{s | actual: {pid, Process.monitor(pid), nivel, quien}, reservado: nil}}
     else
-      formar(s, nivel, espera, from)
+      formar(s, nivel, espera, quien, from)
     end
   end
 
-  def handle_call({:pedir, nivel, espera}, from, s), do: formar(s, nivel, espera, from)
+  def handle_call({:pedir, nivel, espera, quien}, from, s),
+    do: formar(s, nivel, espera, quien, from)
 
-  def handle_call(:soltar, {pid, _}, %{actual: {pid, mref, nivel}} = s) do
+  def handle_call(:estado, _from, s) do
+    actual = with {_, _, nivel, quien} <- s.actual, do: %{nivel: nivel, quien: quien}
+    reservado = with {nivel, _} <- s.reservado, do: nivel
+
+    filas =
+      Map.new(s.filas, fn {n, q} -> {n, for({_, _, quien} <- :queue.to_list(q), do: quien)} end)
+
+    {:reply, %{actual: actual, reservado: reservado, filas: filas}, s}
+  end
+
+  def handle_call(:soltar, {pid, _}, %{actual: {pid, mref, nivel, _}} = s) do
     Process.demonitor(mref, [:flush])
     {:reply, :ok, liberar(s, nivel)}
   end
@@ -77,7 +94,7 @@ defmodule Wicker.Turno do
   def handle_call(:soltar, _from, s), do: {:reply, {:error, :sin_turno}, s}
 
   @impl true
-  def handle_info({:DOWN, mref, :process, _pid, _}, %{actual: {_, mref, nivel}} = s) do
+  def handle_info({:DOWN, mref, :process, _pid, _}, %{actual: {_, mref, nivel, _}} = s) do
     {:noreply, liberar(s, nivel)}
   end
 
@@ -107,18 +124,21 @@ defmodule Wicker.Turno do
 
   def handle_info({:fin_gracia, _vieja}, s), do: {:noreply, s}
 
-  defp formar(s, nivel, espera, {pid, _} = from) do
+  defp formar(s, nivel, espera, quien, {pid, _} = from) do
     mref = Process.monitor(pid)
     if espera != :infinity, do: Process.send_after(self(), {:vencio, mref}, espera)
-    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref}, &1))}
+    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref, quien}, &1))}
   end
 
   # Saca de su fila a quien espera con `mref`; devuelve su `from`, o nil si no estaba.
   defp sacar(s, mref) do
     Enum.reduce(s.filas, {nil, s}, fn {nivel, q}, {encontrado, s} ->
-      case Enum.find(:queue.to_list(q), fn {_, r} -> r == mref end) do
-        nil -> {encontrado, s}
-        {from, _} -> {from, put_in(s.filas[nivel], :queue.filter(fn {_, r} -> r != mref end, q))}
+      case Enum.find(:queue.to_list(q), fn {_, r, _} -> r == mref end) do
+        nil ->
+          {encontrado, s}
+
+        {from, _, _} ->
+          {from, put_in(s.filas[nivel], :queue.filter(fn {_, r, _} -> r != mref end, q))}
       end
     end)
   end
@@ -158,9 +178,9 @@ defmodule Wicker.Turno do
         s
 
       nivel ->
-        {{:value, {{pid, _} = from, mref}}, resto} = :queue.out(s.filas[nivel])
+        {{:value, {{pid, _} = from, mref, quien}}, resto} = :queue.out(s.filas[nivel])
         GenServer.reply(from, :ok)
-        %{s | actual: {pid, mref, nivel}, filas: %{s.filas | nivel => resto}}
+        %{s | actual: {pid, mref, nivel, quien}, filas: %{s.filas | nivel => resto}}
     end
   end
 end

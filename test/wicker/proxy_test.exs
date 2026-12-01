@@ -348,11 +348,11 @@ defmodule Wicker.ProxyTest do
     espera_fila(ctx.turno, 0)
   end
 
-  # Clientes como los da Wicker.Clientes.leer!/1: llave en claro solo aquí.
+  # Un Wicker.Clientes con su archivo: llave en claro solo aquí.
   defp clientes(lista) do
-    Map.new(lista, fn {llave, c} ->
-      {Wicker.Clientes.hash(llave), Map.merge(%{por_minuto: nil, fichas_dia: nil}, c)}
-    end)
+    lista
+    |> Enum.map(fn {llave, c} -> Map.put(c, :sha256, Wicker.Clientes.hash(llave)) end)
+    |> clientes_en_archivo()
   end
 
   defp con_llave(llave, opts \\ []),

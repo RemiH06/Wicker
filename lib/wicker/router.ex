@@ -66,7 +66,7 @@ defmodule Wicker.Router do
 
   defp cliente(conn, clientes) do
     with ["Bearer " <> llave] <- get_req_header(conn, "authorization"),
-         %{} = c <- clientes[Clientes.hash(llave)] do
+         %{} = c <- Clientes.buscar(clientes, llave) do
       c
     else
       _ -> :desconocido

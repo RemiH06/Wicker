@@ -43,5 +43,51 @@ defmodule Wicker.ClientesTest do
 
     assert_raise ArgumentError, ~r/sha256 repetido/, fn -> leer([bien, %{bien | nombre: "b"}]) end
     assert_raise ArgumentError, ~r/lista/, fn -> leer(%{clientes: []}) end
+    assert_raise ArgumentError, ~r/nombre/, fn -> leer([%{bien | nombre: "con espacio"}]) end
+  end
+
+  describe "en vivo" do
+    setup do
+      cs = Wicker.Prueba.clientes_en_archivo([%{nombre: "a", nivel: "alto", sha256: @sha}])
+      {:ok, cs: cs, ruta: :sys.get_state(cs).ruta}
+    end
+
+    test "crear, cambiar y revocar cambian la tabla y el archivo a la vez", %{cs: cs, ruta: ruta} do
+      {:ok, llave, c} =
+        Clientes.crear(cs, %{"nombre" => "b", "nivel" => "bajo", "por_minuto" => 5})
+
+      assert llave =~ ~r/\A[0-9a-f]{64}\z/
+      assert c == %{nombre: "b", nivel: :bajo, por_minuto: 5, fichas_dia: nil}
+      assert Clientes.buscar(cs, llave) == c
+      # El archivo guarda el hash, nunca la llave.
+      refute File.read!(ruta) =~ llave
+
+      {:ok, c} = Clientes.cambiar(cs, "b", %{"por_minuto" => nil, "fichas_dia" => 100})
+      assert c == %{nombre: "b", nivel: :bajo, por_minuto: nil, fichas_dia: 100}
+      assert Clientes.leer!(ruta)[Clientes.hash(llave)] == c
+
+      assert Clientes.revocar(cs, "b") == :ok
+      assert Clientes.buscar(cs, llave) == nil
+      assert Clientes.leer!(ruta) |> Map.values() |> Enum.map(& &1.nombre) == ["a"]
+      assert Clientes.revocar(cs, "b") == {:error, :no_existe}
+    end
+
+    test "un cambio inválido no toca ni la tabla ni el archivo", %{cs: cs, ruta: ruta} do
+      antes = File.read!(ruta)
+
+      assert {:error, m} = Clientes.crear(cs, %{"nombre" => "a", "nivel" => "bajo"})
+      assert m =~ "repetido"
+      assert {:error, _} = Clientes.crear(cs, %{"nombre" => "B!", "nivel" => "bajo"})
+      assert {:error, _} = Clientes.crear(cs, %{"nombre" => "c", "nivel" => "jefe"})
+      assert {:error, _} = Clientes.cambiar(cs, "a", %{"fichas_dia" => -1})
+      assert {:error, _} = Clientes.cambiar(cs, "a", %{"nombre" => "z"})
+      assert {:error, _} = Clientes.cambiar(cs, "a", %{"sha256" => Clientes.hash("mia")})
+
+      assert File.read!(ruta) == antes
+
+      assert Clientes.listar(cs) == [
+               %{nombre: "a", nivel: :alto, por_minuto: nil, fichas_dia: nil}
+             ]
+    end
   end
 end
