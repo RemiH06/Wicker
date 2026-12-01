@@ -1,5 +1,8 @@
-# Wicker en el WSL de Pixilate. Solo loopback; lo publica `tailscale serve --https=8063` al tailnet.
-# El 8064 (nivel bajo) no se publica: solo lo alcanza quien esté en la red `wicker` de Docker.
+# Wicker en el WSL de Pixilate. Solo loopback.
+# - 8063 (alto): lo publica `tailscale serve --https=8063` al tailnet.
+# - 8064 (bajo): lo publica el túnel de Cloudflare de 29.Bakery/publicacion (red del host, por eso va
+#   en loopback) con Access y token de servicio delante. Sin `tailscale serve`. Desde la red `wicker`
+#   lo alcanza el Open WebUI de externos. Apagar lo público: quitar su ruta en el panel del túnel.
 #
 # La URL y la llave de llama-swap van en ${HOME}/.config/wicker.env (nunca en el repo):
 #   WICKER_LLAMA_SWAP=https://<pixilate>.<tailnet>.ts.net:8090
@@ -18,7 +21,13 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8063:8063"
+      - "127.0.0.1:8064:8064"
     env_file: ${HOME}/.config/wicker.env
+    environment:
+      # Cloudflare corta con 524 si el origen no manda el primer byte en 100 s, y Wicker no manda
+      # cabeceras hasta tener turno. Con 120 s de fila, el cliente se iría y la petición correría
+      # igual al tocarle (ver el shortcut de Proxy.turno/1). 80 s deja margen para el prefill.
+      WICKER_ESPERA_BAJO_S: "80"
     networks: [wicker]
     volumes:
       - registro:/app/log
