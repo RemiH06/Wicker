@@ -199,7 +199,8 @@ defmodule Wicker.Proxy do
       cargados = for m <- corriendo["running"] || [], do: m["model"]
 
       cond do
-        quiere == nil ->
+        # llama-swap manda el pin vacío ("") en la marcha sin modelo.
+        quiere in [nil, ""] ->
           {:rechazo, 503, "apagado", "horno apagado (marcha #{activo})", @reintento_apagado}
 
         cargados == [] or quiere in cargados ->

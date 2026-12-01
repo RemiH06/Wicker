@@ -25,7 +25,8 @@ defmodule Wicker.LlamaFalso do
     )
   end
 
-  @pins %{"alta" => "bonsai", "media" => "qwen", "ninguna" => nil}
+  # Como el llama-swap real: la marcha sin modelo trae el pin vacío, no null.
+  @pins %{"alta" => "bonsai", "media" => "qwen", "ninguna" => ""}
 
   get "/api/profiles" do
     {marcha, _} = conn.assigns.falso.horno.()
