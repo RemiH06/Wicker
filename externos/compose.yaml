@@ -3,7 +3,7 @@
 # copia de lo que escriben otros; si se pierde el volumen, se pierden sus chats y se recrean las cuentas).
 #
 # Habla solo con la entrada baja de Wicker (wicker:8064, red `wicker`), nunca con llama-swap directo.
-# Solo loopback: lo publica el túnel de 29.Bakery/publicacion en mimbre.remlam.dev, con Access delante.
+# Solo loopback: lo publica el túnel de 29.Bakery/publicacion en <hostname público>, con Access delante.
 # Sin `tailscale serve`: Remi no lo necesita en el tailnet (lo administra por túnel SSH).
 #
 # Secretos en ${HOME}/.config/wicker-externos.env (600, nunca en el repo):
@@ -11,7 +11,7 @@
 #   WEBUI_SECRET_KEY=<openssl rand -hex 32>
 #
 # Levantar (Wicker ya arriba, que crea la red): docker compose -f externos/compose.yaml up -d
-# Apagar lo público sin tirarlo: quitar la ruta de mimbre.remlam.dev en el panel de Cloudflare,
+# Apagar lo público sin tirarlo: quitar la ruta de <hostname público> en el panel de Cloudflare,
 # o docker compose -f externos/compose.yaml stop
 
 services:
