@@ -10,7 +10,11 @@ defmodule Wicker.ProxyTest do
     nombre = Base.url_encode64(:crypto.strong_rand_bytes(9))
     registro = Path.join(System.tmp_dir!(), "wicker-#{nombre}.jsonl")
     on_exit(fn -> File.rm(registro) end)
-    {:ok, turno: start_supervised!({Turno, name: context.test}), registro: registro}
+
+    {:ok,
+     turno: start_supervised!({Turno, name: context.test}),
+     cuota: start_supervised!({Wicker.Cuota, name: :"#{context.test} cuota"}),
+     registro: registro}
   end
 
   defp escuchar(plug) do
@@ -23,10 +27,20 @@ defmodule Wicker.ProxyTest do
   defp falso(opts \\ []),
     do: escuchar({Wicker.LlamaFalso, Keyword.put_new(opts, :avisar, self())})
 
+  # `tope`, `modelos` y `espera_max` en `extra` van a las restricciones del nivel de la entrada.
   defp wicker(ctx, llama, nivel, extra \\ []) do
+    {restricciones, extra} = Keyword.split(extra, [:tope, :modelos, :espera_max])
+
     escuchar(
       {Wicker.Router,
-       [nivel: nivel, llama_swap: llama, turno: ctx.turno, registro: ctx.registro] ++ extra}
+       [
+         nivel: nivel,
+         llama_swap: llama,
+         turno: ctx.turno,
+         cuota: ctx.cuota,
+         registro: ctx.registro,
+         niveles: %{nivel => Map.new(restricciones)}
+       ] ++ extra}
     )
   end
 
@@ -332,6 +346,93 @@ defmodule Wicker.ProxyTest do
     assert ms >= 100 and ms < 1000
     assert [%{"rechazo" => "espera"}] = lineas(ctx.registro, 1)
     espera_fila(ctx.turno, 0)
+  end
+
+  # Clientes como los da Wicker.Clientes.leer!/1: llave en claro solo aquí.
+  defp clientes(lista) do
+    Map.new(lista, fn {llave, c} ->
+      {Wicker.Clientes.hash(llave), Map.merge(%{por_minuto: nil, fichas_dia: nil}, c)}
+    end)
+  end
+
+  defp con_llave(llave, opts \\ []),
+    do: opts ++ [cabeceras: [{"authorization", "Bearer " <> llave}], stream: false]
+
+  defp modelos_con(url, llave) do
+    Finch.build(:get, url <> "/v1/models", [{"authorization", "Bearer " <> llave}])
+    |> Finch.request(Wicker.Finch)
+  end
+
+  test "RF-01: una llave inventada o ausente da 401 y llama-swap no ve nada", ctx do
+    url =
+      wicker(ctx, falso(), :alto,
+        llave: "de-wicker",
+        clientes: clientes(%{"buena" => %{nombre: "a", nivel: :alto}})
+      )
+
+    assert {:ok, %{status: 401}} = modelos_con(url, "inventada")
+    assert pedir(url, "sin", stream: false).status == 401
+    assert pedir(url, "mala", con_llave("inventada")).status == 401
+    refute_receive {:llama, _, _, _}, 100
+    refute_received {:llama, :horno}
+
+    assert pedir(url, "buena", con_llave("buena")).status == 200
+    # Hacia llama-swap va la llave de Wicker, no la del cliente.
+    assert_receive {:llama, :inicio, "buena", ["Bearer de-wicker"]}, 1000
+    assert [%{"cliente" => "a", "nivel" => "alto"}] = lineas(ctx.registro, 1)
+  end
+
+  test "RF-01: el nivel es el menor entre la llave y la entrada", ctx do
+    llama = falso()
+
+    cs =
+      clientes(%{"alta" => %{nombre: "a", nivel: :alto}, "baja" => %{nombre: "b", nivel: :bajo}})
+
+    niveles = %{bajo: %{modelos: ["principal"]}}
+    opts = [llave: "de-wicker", clientes: cs, niveles: niveles]
+    puerta_alta = wicker(ctx, llama, :alto, opts)
+    puerta_baja = wicker(ctx, llama, :bajo, opts)
+
+    # Una llave baja por la entrada alta lleva las restricciones de lo bajo.
+    assert pedir(puerta_alta, "b", con_llave("baja", extra: %{model: "qwen"})).status == 403
+    {:ok, m} = modelos_con(puerta_alta, "baja")
+    assert JSON.decode!(m.body)["data"] |> Enum.map(& &1["id"]) == ["principal"]
+
+    # Una llave alta por la entrada baja va como baja; por la alta, como alta.
+    assert pedir(puerta_baja, "a", con_llave("alta", extra: %{model: "qwen"})).status == 403
+    assert pedir(puerta_alta, "a", con_llave("alta", extra: %{model: "qwen"})).status == 200
+
+    assert lineas(ctx.registro, 3) |> Enum.map(&{&1["cliente"], &1["nivel"]}) |> Enum.sort() ==
+             [{"a", "alto"}, {"a", "bajo"}, {"b", "bajo"}]
+  end
+
+  test "RF-06: al pasarse de la cuota por minuto o por día, 429 con Retry-After", ctx do
+    llama = falso(fichas: 3)
+
+    cs =
+      clientes(%{
+        "rapida" => %{nombre: "r", nivel: :alto, por_minuto: 1},
+        "gastona" => %{nombre: "g", nivel: :alto, fichas_dia: 3}
+      })
+
+    url = wicker(ctx, llama, :alto, llave: "w", clientes: cs)
+
+    assert pedir(url, "r1", con_llave("rapida")).status == 200
+    r = pedir(url, "r2", con_llave("rapida"))
+    assert r.status == 429
+    assert String.to_integer(reintento(r)) in 1..60
+
+    # Las fichas se suman al terminar: la primera pasa y gasta las 3 del día.
+    assert pedir(url, "g1", con_llave("gastona", stream: true)).status == 200
+    lineas(ctx.registro, 2)
+    r = pedir(url, "g2", con_llave("gastona"))
+    assert r.status == 429
+    assert String.to_integer(reintento(r)) in 1..86_400
+
+    refute_received {:llama, :inicio, "r2", _}
+    refute_received {:llama, :inicio, "g2", _}
+    rechazos = lineas(ctx.registro, 4) |> Enum.map(& &1["rechazo"]) |> Enum.reject(&is_nil/1)
+    assert Enum.sort(rechazos) == ["cuota_dia", "cuota_minuto"]
   end
 
   test "RNF-01: Wicker suma menos de 50 ms a la primera ficha", ctx do

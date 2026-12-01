@@ -4,6 +4,8 @@ config :wicker,
   llama_swap: System.get_env("WICKER_LLAMA_SWAP", "http://127.0.0.1:8090"),
   # Llave de llama-swap. Sin ella, Wicker reenvía la cabecera Authorization del cliente.
   llave: System.get_env("WICKER_LLAMA_SWAP_LLAVE"),
+  # Archivo de clientes y sus llaves (RF-01, ver Wicker.Clientes). Va junto con la llave de arriba.
+  clientes: System.get_env("WICKER_CLIENTES"),
   registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl"),
   # Ventana de gracia del turno (ver Wicker.Turno). 0 la apaga.
   gracia_ms: String.to_integer(System.get_env("WICKER_GRACIA_MS", "300")),

@@ -16,11 +16,13 @@ defmodule Wicker.Proxy do
     pedido (`ninguna`): 503 al momento. Otro modelo cargado: 503, porque pedir el
     suyo lo sacaría. Con la GPU vacía sí entra: cargar no saca a nadie.
   - RF-04: si `espera_max` ms no le alcanzan para tomar el turno, 503.
-  Los 503 llevan `Retry-After`.
+
+  Cliente con cuota (RF-06): 429 antes de formarse si ya no le toca.
+  Los 503 y 429 llevan `Retry-After`.
   """
   import Plug.Conn
 
-  alias Wicker.{Registro, Turno}
+  alias Wicker.{Cuota, Registro, Turno}
 
   @limite_cuerpo 20_000_000
   # Entre pedazos: llama-swap puede tardar minutos en cargar un modelo antes del primero.
@@ -144,6 +146,7 @@ defmodule Wicker.Proxy do
 
         Registro.anotar(o.registro, %{
           nivel: o.nivel,
+          cliente: nombre(o),
           modelo: modelo,
           estado: status,
           rechazo: motivo,
@@ -153,9 +156,13 @@ defmodule Wicker.Proxy do
   end
 
   # Devuelve :ok con el turno tomado, o el rechazo sin él.
-  defp entrar(_peticion, _modelo, %{modelos: nil} = o), do: Turno.pedir(o.turno, o.nivel)
-
   defp entrar(peticion, modelo, o) do
+    with :ok <- cuota(o), do: formarse(peticion, modelo, o)
+  end
+
+  defp formarse(_peticion, _modelo, %{modelos: nil} = o), do: Turno.pedir(o.turno, o.nivel)
+
+  defp formarse(peticion, modelo, o) do
     with :ok <- permitido(modelo, o),
          :ok <- horno(peticion, modelo, o),
          :ok <- turno(o),
@@ -164,6 +171,21 @@ defmodule Wicker.Proxy do
          {:rechazo, _, _, _, _} = rechazo <- horno(peticion, modelo, o) do
       Turno.soltar(o.turno)
       rechazo
+    end
+  end
+
+  defp cuota(%{cliente: nil}), do: :ok
+
+  defp cuota(o) do
+    case Cuota.pasar(o.cuota, o.cliente) do
+      :ok ->
+        :ok
+
+      {:error, :minuto, s} ->
+        {:rechazo, 429, "cuota_minuto", "demasiadas peticiones por minuto", s}
+
+      {:error, :dia, s} ->
+        {:rechazo, 429, "cuota_dia", "se acabaron las fichas de hoy", s}
     end
   end
 
@@ -187,7 +209,8 @@ defmodule Wicker.Proxy do
   end
 
   # RF-05: qué modelo atiende lo pedido en la marcha activa y si cargarlo sacaría a otro.
-  # Consulta con la misma llave que trae el cliente: sin ella, llama-swap da 401 y eso se devuelve.
+  # Consulta con la misma llave que la petición (la de Wicker o, sin clientes, la del cliente):
+  # sin llave, llama-swap da 401 y eso se devuelve.
   defp horno(peticion, modelo, o) do
     cabeceras = List.keydelete(peticion.headers, "content-type", 0)
 
@@ -248,9 +271,11 @@ defmodule Wicker.Proxy do
     t2 = ahora()
     send(conexion, {:wicker, :fin})
     {entrada, salida} = fichas(acc)
+    if o.cliente && salida, do: Cuota.sumar(o.cuota, o.cliente, salida)
 
     Registro.anotar(o.registro, %{
       nivel: o.nivel,
+      cliente: nombre(o),
       modelo: modelo,
       estado: if(resultado == :ok, do: acc.status, else: "error"),
       espera_s: segundos(t1 - t0),
@@ -360,6 +385,9 @@ defmodule Wicker.Proxy do
   defp copiar_cabeceras(conn, cabeceras) do
     merge_resp_headers(conn, Enum.reject(cabeceras, fn {k, _} -> k in @no_reenviar end))
   end
+
+  defp nombre(%{cliente: %{nombre: n}}), do: n
+  defp nombre(_), do: nil
 
   defp ahora, do: System.monotonic_time(:millisecond)
   defp segundos(ms), do: Float.round(ms / 1000, 3)

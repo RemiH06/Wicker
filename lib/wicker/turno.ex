@@ -32,6 +32,9 @@ defmodule Wicker.Turno do
     GenServer.start_link(__MODULE__, Keyword.get(opts, :gracia, @gracia), name: nombre)
   end
 
+  @doc "Los niveles, del más alto al más bajo."
+  def niveles, do: @niveles
+
   @doc "Bloquea hasta que el proceso que llama tiene el turno, o hasta `espera` ms."
   def pedir(server \\ __MODULE__, nivel, espera \\ :infinity)
       when nivel in @niveles and (espera == :infinity or (is_integer(espera) and espera >= 0)) do

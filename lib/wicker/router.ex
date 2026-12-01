@@ -2,11 +2,23 @@ defmodule Wicker.Router do
   @moduledoc """
   Las rutas de la API compatible con OpenAI. Cada entrada (puerto) monta este
   router con su nivel en las opciones.
+
+  Con `clientes` (RF-01), toda ruta pide una llave Bearer conocida; si no, 401 sin tocar
+  llama-swap. El nivel de la petición es el menor entre el del cliente y el de la entrada:
+  el puerto es un techo, así que una llave alta que entra por la entrada baja va como baja.
+  Sin `clientes`, el nivel lo da solo la entrada (RF-00).
+
+  Topes, lista blanca y espera máxima van por nivel (`niveles`), no por entrada.
   """
   use Plug.Router, copy_opts_to_assign: :wicker
 
+  alias Wicker.{Clientes, Turno}
+
+  plug :identificar
   plug :match
   plug :dispatch
+
+  @sin_restriccion %{tope: nil, modelos: nil, espera_max: nil}
 
   @impl true
   def init(opts) do
@@ -16,10 +28,10 @@ defmodule Wicker.Router do
           turno: Wicker.Turno,
           finch: Wicker.Finch,
           tareas: Wicker.Tareas,
+          cuota: Wicker.Cuota,
           llave: nil,
-          tope: nil,
-          modelos: nil,
-          espera_max: nil
+          clientes: nil,
+          niveles: %{}
         },
         Map.new(opts)
       )
@@ -31,4 +43,38 @@ defmodule Wicker.Router do
   get("/v1/models", do: Wicker.Proxy.modelos(conn, conn.assigns.wicker))
 
   match(_, do: Wicker.Proxy.error(conn, 404, "Wicker no atiende esta ruta"))
+
+  defp identificar(conn, _) do
+    o = conn.assigns.wicker
+
+    case cliente(conn, o.clientes) do
+      :desconocido ->
+        conn
+        |> put_resp_header("www-authenticate", "Bearer")
+        |> Wicker.Proxy.error(401, "llave desconocida")
+        |> halt()
+
+      cliente ->
+        nivel = if cliente, do: mas_bajo(cliente.nivel, o.nivel), else: o.nivel
+        restricciones = Map.merge(@sin_restriccion, o.niveles[nivel] || %{})
+        o = o |> Map.merge(restricciones) |> Map.merge(%{nivel: nivel, cliente: cliente})
+        assign(conn, :wicker, o)
+    end
+  end
+
+  defp cliente(_conn, nil), do: nil
+
+  defp cliente(conn, clientes) do
+    with ["Bearer " <> llave] <- get_req_header(conn, "authorization"),
+         %{} = c <- clientes[Clientes.hash(llave)] do
+      c
+    else
+      _ -> :desconocido
+    end
+  end
+
+  defp mas_bajo(a, b) do
+    orden = Turno.niveles()
+    Enum.max_by([a, b], fn n -> Enum.find_index(orden, &(&1 == n)) end)
+  end
 end

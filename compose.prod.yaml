@@ -1,10 +1,13 @@
 # Wicker en el WSL de Pixilate. Solo loopback; lo publica `tailscale serve --https=8063` al tailnet.
 # El 8064 (nivel bajo) no se publica: solo lo alcanza quien esté en la red `wicker` de Docker.
 #
-# La URL de llama-swap va en ${HOME}/.config/wicker.env (nunca en el repo):
+# La URL y la llave de llama-swap van en ${HOME}/.config/wicker.env (nunca en el repo):
 #   WICKER_LLAMA_SWAP=https://<pixilate>.<tailnet>.ts.net:8090
-# Sin WICKER_LLAMA_SWAP_LLAVE: cada cliente manda su propia llave de llama-swap. Si Wicker
-# la pusiera, el 8063 daría la GPU a cualquiera del tailnet sin llave.
+#   WICKER_LLAMA_SWAP_LLAVE=<llave de llama-swap>
+#   WICKER_CLIENTES=/app/clientes.json
+# Los clientes y el hash de sus llaves (RF-01, formato en lib/wicker/clientes.ex) van en
+# ${HOME}/.config/wicker-clientes.json, 600: el contenedor corre con el mismo uid 1000.
+# Si el archivo falta, Docker monta un directorio vacío y Wicker no arranca: falla cerrado.
 #
 # Levantar: docker compose -f compose.prod.yaml up -d --build
 
@@ -19,6 +22,7 @@ services:
     networks: [wicker]
     volumes:
       - registro:/app/log
+      - ${HOME}/.config/wicker-clientes.json:/app/clientes.json:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
