@@ -9,3 +9,7 @@ config :wicker, entradas: if(config_env() == :test, do: [], else: [alto: 8063, b
 # Administración (Wicker.Admin) para el panel de Bakery: solo loopback del host, nunca publicada.
 # Se abre solo si además está WICKER_ADMIN_LLAVE.
 config :wicker, admin_puerto: if(config_env() == :test, do: nil, else: 8066)
+
+# Página de entrega única (Wicker.Entrega): loopback del host, publicada por el túnel solo en
+# `/entrega` y detrás de Access. Se abre solo con las tres WICKER_ENTREGA_* de runtime.exs.
+config :wicker, entrega_puerto: if(config_env() == :test, do: nil, else: 8067)

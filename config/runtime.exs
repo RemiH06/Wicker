@@ -9,6 +9,14 @@ config :wicker,
   registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl"),
   # Bearer del puerto de administración (ver Wicker.Admin). Sin ella, ese puerto no se abre.
   admin_llave: System.get_env("WICKER_ADMIN_LLAVE"),
+  # Página de entrega (Wicker.Entrega): el equipo de Access (`<algo>.cloudflareaccess.com`), el
+  # AUD de la app de Access que la protege y la base de la API que se le da al cliente
+  # (`https://<hostname de la API>/v1`). Van las tres o ninguna; sin ellas, el puerto no se abre.
+  entrega: [
+    equipo: System.get_env("WICKER_ENTREGA_EQUIPO"),
+    aud: System.get_env("WICKER_ENTREGA_AUD"),
+    api: System.get_env("WICKER_ENTREGA_API")
+  ],
   # Ventana de gracia del turno (ver Wicker.Turno). 0 la apaga.
   gracia_ms: String.to_integer(System.get_env("WICKER_GRACIA_MS", "300")),
   # Tope de fichas de salida por nivel (RF-03). 1024 fichas son ~30 s de Qwen en `media`.

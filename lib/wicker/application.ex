@@ -14,6 +14,8 @@ defmodule Wicker.Application do
       do: raise("WICKER_CLIENTES y WICKER_LLAMA_SWAP_LLAVE van juntas o ninguna")
 
     clientes = if ruta_clientes, do: Wicker.Clientes
+    # Las órdenes de entrega viven junto a los clientes, en el mismo directorio montado.
+    entregas = if ruta_clientes, do: Wicker.Entregas
 
     topes = Application.get_env(:wicker, :topes, [])
     modelos = Application.get_env(:wicker, :modelos, [])
@@ -43,7 +45,7 @@ defmodule Wicker.Application do
       with puerto when is_integer(puerto) <- Application.get_env(:wicker, :admin_puerto),
            secreto when is_binary(secreto) <- Application.get_env(:wicker, :admin_llave) do
         opts =
-          [llave: secreto, clientes: clientes, llave_llama: llave] ++
+          [llave: secreto, clientes: clientes, entregas: entregas, llave_llama: llave] ++
             Keyword.take(comun, [:llama_swap, :registro])
 
         [Supervisor.child_spec({Bandit, plug: {Wicker.Admin, opts}, port: puerto}, id: :admin)]
@@ -51,15 +53,52 @@ defmodule Wicker.Application do
         _ -> []
       end
 
+    entrega = entrega(Application.get_env(:wicker, :entrega, []), entregas, niveles)
+
     children =
-      if(ruta_clientes, do: [{Wicker.Clientes, ruta: ruta_clientes}], else: []) ++
+      if(ruta_clientes,
+        do: [
+          {Wicker.Clientes, ruta: ruta_clientes},
+          {Wicker.Entregas,
+           ruta: Path.join(Path.dirname(ruta_clientes), "entregas.json"),
+           clientes: Wicker.Clientes}
+        ],
+        else: []
+      ) ++
         [
           {Wicker.Turno, gracia: Application.fetch_env!(:wicker, :gracia_ms)},
           {Wicker.Cuota, registro: registro},
           {Finch, name: Wicker.Finch},
           {Task.Supervisor, name: Wicker.Tareas}
-        ] ++ entradas ++ admin
+        ] ++ entradas ++ admin ++ entrega
 
     Supervisor.start_link(children, strategy: :one_for_one, name: Wicker.Supervisor)
+  end
+
+  # Las tres variables o ninguna: con una a medias, la página no sabría a quién creerle.
+  defp entrega(cfg, entregas, niveles) do
+    puerto = Application.get_env(:wicker, :entrega_puerto)
+    valores = Keyword.take(cfg, [:equipo, :aud, :api])
+
+    cond do
+      Enum.all?(valores, fn {_, v} -> is_nil(v) end) or is_nil(puerto) ->
+        []
+
+      Enum.any?(valores, fn {_, v} -> is_nil(v) end) ->
+        raise "WICKER_ENTREGA_EQUIPO, WICKER_ENTREGA_AUD y WICKER_ENTREGA_API van juntas o ninguna"
+
+      is_nil(entregas) ->
+        raise "la página de entrega necesita WICKER_CLIENTES"
+
+      true ->
+        opts = valores ++ [access: Wicker.Access, entregas: entregas, niveles: niveles]
+
+        [
+          {Wicker.Access, equipo: cfg[:equipo]},
+          Supervisor.child_spec({Bandit, plug: {Wicker.Entrega, opts}, port: puerto},
+            id: :entrega
+          )
+        ]
+    end
   end
 end

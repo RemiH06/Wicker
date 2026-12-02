@@ -44,6 +44,9 @@ defmodule Wicker.Clientes do
   """
   def crear(server, datos), do: GenServer.call(server, {:crear, datos})
 
+  @doc "`:ok` si `crear/2` aceptaría estos datos ahora, sin crear nada ni escribir."
+  def revisar(server, datos), do: GenServer.call(server, {:revisar, datos})
+
   @doc "Cambia `nivel`, `por_minuto` o `fichas_dia`. Una cuota en nil la quita."
   def cambiar(server, nombre, cambios), do: GenServer.call(server, {:cambiar, nombre, cambios})
 
@@ -72,6 +75,15 @@ defmodule Wicker.Clientes do
       {:ok, s} -> {:reply, {:ok, llave, s.tabla[hash(llave)]}, s}
       error -> {:reply, error, s}
     end
+  end
+
+  def handle_call({:revisar, datos}, _from, s) when is_map(datos) do
+    nuevo = datos |> sin_nulos() |> Map.put("sha256", hash(:crypto.strong_rand_bytes(32)))
+    validar!([nuevo | archivo(s.tabla)])
+    {:reply, :ok, s}
+  rescue
+    e in ArgumentError ->
+      {:reply, {:error, String.replace_prefix(e.message, "clientes: ", "")}, s}
   end
 
   def handle_call({:cambiar, nombre, cambios}, _from, s) when is_map(cambios) do

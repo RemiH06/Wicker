@@ -9,6 +9,9 @@
 #   WICKER_LLAMA_SWAP_LLAVE=<llave de llama-swap>
 #   WICKER_CLIENTES=/app/clientes/clientes.json
 #   WICKER_ADMIN_LLAVE=<secreto del puerto de administración, el mismo que tiene el panel de Bakery>
+#   WICKER_ENTREGA_EQUIPO=<equipo>.cloudflareaccess.com
+#   WICKER_ENTREGA_AUD=<AUD de la app de Access que protege la página de entrega>
+#   WICKER_ENTREGA_API=https://<hostname de la API>/v1
 # Los clientes y el hash de sus llaves (RF-01, formato en lib/wicker/clientes.ex) van en
 # ${HOME}/.config/wicker-clientes/clientes.json (directorio 700, archivo 600): el contenedor corre
 # con el mismo uid 1000. Se monta el directorio y con escritura porque la administración reescribe
@@ -17,6 +20,11 @@
 # - 8066 (administración, Wicker.Admin): solo loopback, para el panel de Bakery en el Windows de
 #   Pixilate (llega por el reenvío de localhost del WSL, con 127.0.0.1). Nunca `tailscale serve` ni
 #   túnel. También se alcanza desde la red `wicker`: por eso pide su propio secreto.
+# - 8067 (entrega única, Wicker.Entrega): solo loopback, para el túnel de Cloudflare en la ruta
+#   `/entrega` de un hostname con Access por correo. Wicker verifica el JWT de Access: el correo de
+#   un encabezado suelto no vale. Las órdenes (`entregas.json`, pueden traer el secreto de un token
+#   de servicio de Access hasta entregarse) viven en el mismo directorio que los clientes.
+#   Sin las tres WICKER_ENTREGA_* el puerto no se abre. Apagar lo público: quitar esa ruta del túnel.
 #
 # Levantar: docker compose -f compose.prod.yaml up -d --build
 
@@ -29,6 +37,7 @@ services:
       - "127.0.0.1:8063:8063"
       - "127.0.0.1:8064:8064"
       - "127.0.0.1:8066:8066"
+      - "127.0.0.1:8067:8067"
     env_file: ${HOME}/.config/wicker.env
     environment:
       # Cloudflare corta con 524 si el origen no manda el primer byte en 100 s, y Wicker no manda

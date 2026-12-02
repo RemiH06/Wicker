@@ -52,7 +52,7 @@ k=$(openssl rand -hex 32); printf %s "$k" | sha256sum   # guarda $k para el clie
  {"nombre": "webui", "nivel": "bajo", "sha256": "<64 hex>", "por_minuto": 20, "fichas_dia": 200000}]
 ```
 
-4. Poner la configuración en `~/.config/wicker.env` (ver [Argumentos de ejecución](#argumentos-de-ejecución)) y levantar la versión de producción. Publica 8063, 8064 y 8066 solo en `127.0.0.1`.
+4. Poner la configuración en `~/.config/wicker.env` (ver [Argumentos de ejecución](#argumentos-de-ejecución)) y levantar la versión de producción. Publica 8063, 8064, 8066 y 8067 solo en `127.0.0.1`.
 
 ```bash
 docker compose -f compose.prod.yaml up -d --build
@@ -72,6 +72,7 @@ Wicker se configura con variables de entorno.
 - `WICKER_LLAMA_SWAP_LLAVE` llave de llama-swap. Va junto con `WICKER_CLIENTES`: con una y sin la otra, Wicker no arranca.
 - `WICKER_CLIENTES` ruta del archivo de clientes. Sin él, el nivel lo da solo el puerto de entrada.
 - `WICKER_ADMIN_LLAVE` secreto del puerto de administración, de 32 caracteres o más. Sin él, ese puerto no se abre.
+- `WICKER_ENTREGA_EQUIPO`, `WICKER_ENTREGA_AUD` y `WICKER_ENTREGA_API` abren la página de entrega (8067): el dominio del equipo de Cloudflare Access, el AUD de la app de Access que la protege y la base de la API que se le da al cliente. Van las tres o ninguna, y piden `WICKER_CLIENTES`.
 - `WICKER_REGISTRO` ruta del registro de uso (por defecto `log/uso.jsonl`).
 - `WICKER_GRACIA_MS` cuánto se guarda el turno para un nivel alto que acaba de terminar (por defecto 300; 0 la apaga).
 - `WICKER_TOPE_BAJO` tope de fichas de salida por respuesta del nivel bajo (por defecto 1024).
@@ -88,6 +89,7 @@ Wicker se configura con variables de entorno.
 - Reglas del nivel bajo: lista blanca de modelos, tope de fichas, espera acotada en la fila, y nunca saca un modelo cargado de la GPU (lee la marcha y lo cargado en llama-swap antes de formarse y otra vez al tomar el turno).
 - Registro de uso en JSON por línea, solo con etiquetas y números: cliente, nivel, modelo, tiempos, fichas y motivo de rechazo. El contenido de los mensajes nunca se escribe.
 - Administración en un puerto aparte, solo loopback y con su propio secreto: estado del turno y la fila, marcha de llama-swap, uso por cliente (hoy y 7 días), y alta, cambio y baja de clientes sin reiniciar. La llave de un cliente nuevo se entrega una sola vez. El panel de Bakery la usa para su hoja "Wicker".
+- Entrega única tras iniciar sesión: la administración aparta un cliente para un correo y nadie ve su llave. Esa persona entra a `/entrega` detrás de Cloudflare Access; Wicker verifica la firma del JWT de Access, crea el cliente en ese momento y le muestra una sola vez la base de la API y la llave (y, si la orden trae token de servicio de Access, los archivos de Qwen Code listos). La orden se borra al entregarse o a las 72 h. La llave nunca queda guardada en claro.
 - Contenedor de solo lectura, sin capacidades, sin distribución de Erlang y con tope de 200 MB de memoria.
 
 ## Funcionalidades futuras

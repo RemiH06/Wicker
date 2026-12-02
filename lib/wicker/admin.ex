@@ -8,6 +8,9 @@ defmodule Wicker.Admin do
   - `POST /clientes`: crea uno y devuelve su llave, la única vez que se ve.
   - `PATCH /clientes/:nombre`: cambia `nivel`, `por_minuto` o `fichas_dia` (null quita la cuota).
   - `DELETE /clientes/:nombre`: lo revoca.
+  - `GET /entregas`, `POST /entregas`, `DELETE /entregas/:nombre`: órdenes de entrega única
+    (`Wicker.Entregas`, iteración 4d). Al crear una no sale llave: la ve el correo de la orden,
+    una vez, en la página de entrega.
 
   Va en su propio puerto, publicado solo en el loopback del host y nunca en el tailnet ni en el
   túnel. Pide su propio Bearer (`WICKER_ADMIN_LLAVE`, de 32 caracteres o más), que no es llave de
@@ -16,7 +19,7 @@ defmodule Wicker.Admin do
   """
   use Plug.Router, copy_opts_to_assign: :admin
 
-  alias Wicker.{Clientes, Proxy, Turno, Uso}
+  alias Wicker.{Clientes, Entregas, Proxy, Turno, Uso}
 
   plug :autorizar
   plug :match
@@ -28,7 +31,7 @@ defmodule Wicker.Admin do
   def init(opts) do
     o =
       Map.merge(
-        %{turno: Turno, finch: Wicker.Finch, clientes: nil, llave_llama: nil},
+        %{turno: Turno, finch: Wicker.Finch, clientes: nil, entregas: nil, llave_llama: nil},
         Map.new(opts)
       )
 
@@ -84,6 +87,32 @@ defmodule Wicker.Admin do
     end)
   end
 
+  get "/entregas" do
+    o = conn.assigns.admin
+    json(conn, 200, %{entregas: if(o.entregas, do: Entregas.listar(o.entregas), else: [])})
+  end
+
+  post "/entregas" do
+    con_entregas(conn, fn conn, es ->
+      con_cuerpo(conn, fn conn, datos ->
+        case Entregas.crear(es, datos) do
+          {:ok, orden} -> json(conn, 201, %{entrega: orden})
+          {:error, mensaje} -> Proxy.error(conn, 422, mensaje)
+        end
+      end)
+    end)
+  end
+
+  delete "/entregas/:nombre" do
+    con_entregas(conn, fn conn, es ->
+      case Entregas.cancelar(es, nombre) do
+        :ok -> json(conn, 200, %{cancelada: nombre})
+        {:error, :no_existe} -> Proxy.error(conn, 404, "no hay entrega para #{nombre}")
+        {:error, mensaje} -> Proxy.error(conn, 422, mensaje)
+      end
+    end)
+  end
+
   match(_, do: Proxy.error(conn, 404, "no existe"))
 
   defp autorizar(conn, _) do
@@ -104,6 +133,13 @@ defmodule Wicker.Admin do
     case conn.assigns.admin.clientes do
       nil -> Proxy.error(conn, 409, "Wicker corre sin clientes (WICKER_CLIENTES)")
       cs -> fun.(conn, cs)
+    end
+  end
+
+  defp con_entregas(conn, fun) do
+    case conn.assigns.admin.entregas do
+      nil -> Proxy.error(conn, 409, "Wicker corre sin clientes (WICKER_CLIENTES)")
+      es -> fun.(conn, es)
     end
   end
 
