@@ -32,4 +32,14 @@ config :wicker,
       String.split(System.get_env("WICKER_MODELOS_BAJO", "principal,polymath"), ",", trim: true)
   ],
   # Lo más que espera un bajo en la fila antes del 503 (RF-04).
-  esperas_ms: [bajo: String.to_integer(System.get_env("WICKER_ESPERA_BAJO_S", "120")) * 1000]
+  esperas_ms: [bajo: String.to_integer(System.get_env("WICKER_ESPERA_BAJO_S", "120")) * 1000],
+  # Adaptador de Telegram (Wicker.Telegram, RF-09). Sin token no arranca. La llave es la de un
+  # cliente bajo de WICKER_CLIENTES; los permitidos, IDs de usuario de Telegram separados por comas.
+  # La API por defecto es la entrada baja del mismo contenedor.
+  telegram: [
+    token: System.get_env("WICKER_TELEGRAM_TOKEN"),
+    llave: System.get_env("WICKER_TELEGRAM_LLAVE"),
+    permitidos: System.get_env("WICKER_TELEGRAM_PERMITIDOS"),
+    modelo: System.get_env("WICKER_TELEGRAM_MODELO", "principal"),
+    api: System.get_env("WICKER_TELEGRAM_API", "http://127.0.0.1:8064/v1")
+  ]

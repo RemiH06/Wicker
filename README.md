@@ -73,6 +73,8 @@ Wicker se configura con variables de entorno.
 - `WICKER_CLIENTES` ruta del archivo de clientes. Sin él, el nivel lo da solo el puerto de entrada.
 - `WICKER_ADMIN_LLAVE` secreto del puerto de administración, de 32 caracteres o más. Sin él, ese puerto no se abre.
 - `WICKER_ENTREGA_EQUIPO`, `WICKER_ENTREGA_AUD` y `WICKER_ENTREGA_API` abren la página de entrega (8067): el dominio del equipo de Cloudflare Access, el AUD de la app de Access que la protege y la base de la API que se le da al cliente. Van las tres o ninguna, y piden `WICKER_CLIENTES`.
+- `WICKER_TELEGRAM_TOKEN` token del bot de Telegram. Sin él, el adaptador no arranca. Con él pide `WICKER_TELEGRAM_LLAVE` (llave de un cliente de `WICKER_CLIENTES`, de preferencia bajo y solo para el bot) y `WICKER_TELEGRAM_PERMITIDOS` (IDs de usuario de Telegram separados por comas).
+- `WICKER_TELEGRAM_MODELO` modelo que usa el bot (por defecto `principal`) y `WICKER_TELEGRAM_API` la API de Wicker a la que llama (por defecto la entrada baja del mismo contenedor, `http://127.0.0.1:8064/v1`).
 - `WICKER_REGISTRO` ruta del registro de uso (por defecto `log/uso.jsonl`).
 - `WICKER_GRACIA_MS` cuánto se guarda el turno para un nivel alto que acaba de terminar (por defecto 300; 0 la apaga).
 - `WICKER_TOPE_BAJO` tope de fichas de salida por respuesta del nivel bajo (por defecto 1024).
@@ -90,11 +92,12 @@ Wicker se configura con variables de entorno.
 - Registro de uso en JSON por línea, solo con etiquetas y números: cliente, nivel, modelo, tiempos, fichas y motivo de rechazo. El contenido de los mensajes nunca se escribe.
 - Administración en un puerto aparte, solo loopback y con su propio secreto: estado del turno y la fila, marcha de llama-swap, uso por cliente (hoy y 7 días), y alta, cambio y baja de clientes sin reiniciar. La llave de un cliente nuevo se entrega una sola vez. El panel de Bakery la usa para su hoja "Wicker".
 - Entrega única tras iniciar sesión: la administración aparta un cliente para un correo y nadie ve su llave. Esa persona entra a `/entrega` detrás de Cloudflare Access; Wicker verifica la firma del JWT de Access, crea el cliente en ese momento y le muestra una sola vez la base de la API y la llave (y, si la orden trae token de servicio de Access, los archivos de Qwen Code listos). La orden se borra al entregarse o a las 72 h. La llave nunca queda guardada en claro.
+- Adaptador de Telegram: un cliente más, con su propia llave, cuota y nivel. Le pregunta a Telegram por mensajes nuevos (long polling), así que no abre puertos. Solo contesta en chats privados de una lista de IDs; a los demás no les responde. Cada chat es una conversación cuyo historial vive solo en memoria, con tope, y se borra con `/nuevo`, tras 6 horas sin mensajes o al reiniciar. Si el adaptador cae, el supervisor lo levanta.
 - Contenedor de solo lectura, sin capacidades, sin distribución de Erlang y con tope de 200 MB de memoria.
 
 ## Funcionalidades futuras
 
-- Adaptadores de mensajería (Telegram y Matrix) como clientes más, con su propia llave y cuota.
+- Adaptador de Matrix.
 
 ## Autoría
 

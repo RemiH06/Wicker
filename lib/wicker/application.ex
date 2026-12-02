@@ -54,6 +54,7 @@ defmodule Wicker.Application do
       end
 
     entrega = entrega(Application.get_env(:wicker, :entrega, []), entregas, niveles)
+    telegram = telegram(Application.get_env(:wicker, :telegram, []), ruta_clientes)
 
     children =
       if(ruta_clientes,
@@ -70,7 +71,7 @@ defmodule Wicker.Application do
           {Wicker.Cuota, registro: registro},
           {Finch, name: Wicker.Finch},
           {Task.Supervisor, name: Wicker.Tareas}
-        ] ++ entradas ++ admin ++ entrega
+        ] ++ entradas ++ admin ++ entrega ++ telegram
 
     Supervisor.start_link(children, strategy: :one_for_one, name: Wicker.Supervisor)
   end
@@ -99,6 +100,26 @@ defmodule Wicker.Application do
             id: :entrega
           )
         ]
+    end
+  end
+
+  # Sin token no hay adaptador. Con token, la llave y la lista de permitidos son obligatorias: una
+  # lista vacía dejaría un bot que no contesta, y sin clientes la llave del bot no significaría nada.
+  defp telegram(cfg, ruta_clientes) do
+    cond do
+      is_nil(cfg[:token]) ->
+        []
+
+      is_nil(cfg[:llave]) or cfg[:permitidos] in [nil, ""] or is_nil(ruta_clientes) ->
+        raise "WICKER_TELEGRAM_TOKEN pide WICKER_TELEGRAM_LLAVE, WICKER_TELEGRAM_PERMITIDOS y WICKER_CLIENTES"
+
+      true ->
+        permitidos =
+          cfg[:permitidos]
+          |> String.split(",", trim: true)
+          |> Enum.map(&String.to_integer(String.trim(&1)))
+
+        [{Wicker.Telegram, Keyword.put(cfg, :permitidos, permitidos)}]
     end
   end
 end

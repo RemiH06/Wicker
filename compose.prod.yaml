@@ -12,6 +12,11 @@
 #   WICKER_ENTREGA_EQUIPO=<equipo>.cloudflareaccess.com
 #   WICKER_ENTREGA_AUD=<AUD de la app de Access que protege la página de entrega>
 #   WICKER_ENTREGA_API=https://<hostname de la API>/v1
+#   WICKER_TELEGRAM_TOKEN=<token del bot, de @BotFather>
+#   WICKER_TELEGRAM_LLAVE=<llave de un cliente bajo de clientes.json, solo para el bot>
+#   WICKER_TELEGRAM_PERMITIDOS=<IDs de usuario de Telegram separados por comas>
+# El adaptador de Telegram sale a api.telegram.org (long polling) y entra a la API por el 8064 del
+# mismo contenedor: no abre puertos ni necesita ruta en el túnel.
 # Los clientes y el hash de sus llaves (RF-01, formato en lib/wicker/clientes.ex) van en
 # ${HOME}/.config/wicker-clientes/clientes.json (directorio 700, archivo 600): el contenedor corre
 # con el mismo uid 1000. Se monta el directorio y con escritura porque la administración reescribe
