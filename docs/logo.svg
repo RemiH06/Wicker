@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>Wicker</title>
+<path d="M15 30 C15 6 49 6 49 30" fill="none" stroke="#C98B4A" stroke-width="4.5" stroke-linecap="round"/>
+<path d="M15 30 C15 6 49 6 49 30" fill="none" stroke="#8F5E2C" stroke-width="1.2" stroke-dasharray="3 3"/>
+<ellipse cx="32" cy="29" rx="15" ry="8" fill="#B5672E"/>
+<path d="M24 26 l4 -3 M31 25 l4 -3 M38 26 l3 -2.4" stroke="#E3B47C" stroke-width="1.6" stroke-linecap="round"/>
+<clipPath id="cuerpo"><path d="M9 33 H55 L49.5 58 H14.5 Z"/></clipPath>
+<g clip-path="url(#cuerpo)"><rect x="0" y="33" width="64" height="26" fill="#120D08"/>
+<rect x="10.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="18.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="26.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="34.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="42.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="50.4" y="33" width="3.2" height="26" fill="#8F5E2C"/>
+<rect x="0" y="35" width="64" height="6.4" rx="3" fill="#F4E6D0"/>
+<rect x="17.4" y="34" width="5.2" height="8.4" fill="#120D08"/><rect x="18.4" y="34" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="33.4" y="34" width="5.2" height="8.4" fill="#120D08"/><rect x="34.4" y="34" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="49.4" y="34" width="5.2" height="8.4" fill="#120D08"/><rect x="50.4" y="34" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="0" y="43" width="64" height="6.4" rx="3" fill="#E3B47C"/>
+<rect x="9.4" y="42" width="5.2" height="8.4" fill="#120D08"/><rect x="10.4" y="42" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="25.4" y="42" width="5.2" height="8.4" fill="#120D08"/><rect x="26.4" y="42" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="41.4" y="42" width="5.2" height="8.4" fill="#120D08"/><rect x="42.4" y="42" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="0" y="51" width="64" height="6.4" rx="3" fill="#C98B4A"/>
+<rect x="17.4" y="50" width="5.2" height="8.4" fill="#120D08"/><rect x="18.4" y="50" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="33.4" y="50" width="5.2" height="8.4" fill="#120D08"/><rect x="34.4" y="50" width="3.2" height="8.4" fill="#8F5E2C"/>
+<rect x="49.4" y="50" width="5.2" height="8.4" fill="#120D08"/><rect x="50.4" y="50" width="3.2" height="8.4" fill="#8F5E2C"/>
+</g>
+<rect x="7" y="30" width="50" height="5" rx="2.5" fill="#C98B4A"/>
+</svg>
