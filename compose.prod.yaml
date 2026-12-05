@@ -49,7 +49,9 @@ services:
       # cabeceras hasta tener turno. Con 120 s de fila, el cliente se iría y la petición correría
       # igual al tocarle (ver el shortcut de Proxy.turno/1). 80 s deja margen para el prefill.
       WICKER_ESPERA_BAJO_S: "80"
-    networks: [wicker]
+    # `wicker-linneo`: interna y solo con la API de LinNeo (35.LinNeo/ops/compose.prod.yml), para
+    # que los servicios de externos en `wicker` no alcancen la API ni choquen con su alias `api`.
+    networks: [wicker, wicker-linneo]
     volumes:
       - registro:/app/log
       - ${HOME}/.config/wicker-clientes:/app/clientes
@@ -63,6 +65,9 @@ services:
 networks:
   wicker:
     name: wicker
+  wicker-linneo:
+    name: wicker-linneo
+    internal: true
 
 volumes:
   registro:
