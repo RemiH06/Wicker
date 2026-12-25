@@ -18,6 +18,9 @@ defmodule Wicker.Proxy do
   - RF-04: si `espera_max` ms no le alcanzan para tomar el turno, 503.
 
   Cliente con cuota (RF-06): 429 antes de formarse si ya no le toca.
+
+  En cualquier entrada, si descargan el modelo mientras carga (el vigilante, porque abrió
+  un juego), llama-swap contesta un 500 genérico: sale como 503, porque sí conviene reintentar.
   Los 503 y 429 llevan `Retry-After`.
   """
   import Plug.Conn
@@ -34,6 +37,8 @@ defmodule Wicker.Proxy do
   # Segundos de `Retry-After`. Apagado: el vigilante sube de marcha tras 60 s de caber.
   @reintento_apagado 60
   @reintento_ocupado 30
+  # Lo que dice llama-swap (v264, `fifo.go`) a quien esperaba un modelo que descargaron.
+  @descargado "model unloaded"
 
   def modelos(conn, o) do
     peticion = Finch.build(:get, o.llama_swap <> "/v1/models", cabeceras(conn, o))
@@ -259,7 +264,17 @@ defmodule Wicker.Proxy do
   defp responder(conexion, peticion, modelo, o, t0) do
     t1 = ahora()
 
-    acc = %{conexion: conexion, status: nil, sse: false, primera: nil, ultimo: nil, resto: ""}
+    acc = %{
+      conexion: conexion,
+      status: nil,
+      sse: false,
+      primera: nil,
+      ultimo: nil,
+      resto: "",
+      # Cabeceras de un 500 que aún no se manda al cliente: falta ver qué dice.
+      retenidas: nil,
+      descargado: false
+    }
 
     {resultado, acc} =
       try do
@@ -272,11 +287,19 @@ defmodule Wicker.Proxy do
       end
 
     t2 = ahora()
-    send(conexion, {:wicker, :fin})
+    acc = soltar_retenidas(acc)
+
+    if acc.descargado do
+      mensaje = "descargaron el modelo mientras cargaba"
+      send(conexion, {:wicker, :rechazo, 503, mensaje, @reintento_apagado})
+    else
+      send(conexion, {:wicker, :fin})
+    end
+
     {entrada, salida} = fichas(acc)
     if o.cliente && salida, do: Cuota.sumar(o.cuota, o.cliente, salida)
 
-    Registro.anotar(o.registro, %{
+    linea = %{
       nivel: o.nivel,
       cliente: nombre(o),
       modelo: modelo,
@@ -287,10 +310,17 @@ defmodule Wicker.Proxy do
       fichas_entrada: entrada,
       fichas_salida: salida,
       cliente_cerrado: cerrado?()
-    })
+    }
+
+    rechazo = if acc.descargado, do: %{estado: 503, rechazo: "descargado"}, else: %{}
+    Registro.anotar(o.registro, Map.merge(linea, rechazo))
   end
 
   defp pedazo({:status, status}, acc), do: %{acc | status: status}
+
+  # llama-swap manda sus errores de una sola escritura: con el primer pedazo basta para saber.
+  # Si algún día llegara partido, el cliente recibe el 500 de siempre.
+  defp pedazo({:headers, cabeceras}, %{status: 500} = acc), do: %{acc | retenidas: cabeceras}
 
   defp pedazo({:headers, cabeceras}, acc) do
     send(acc.conexion, {:wicker, :inicio, acc.status, cabeceras})
@@ -300,6 +330,13 @@ defmodule Wicker.Proxy do
 
   # En Bandit un pedazo vacío cierra la respuesta: no se reenvía.
   defp pedazo({:data, ""}, acc), do: acc
+  defp pedazo({:data, _}, %{descargado: true} = acc), do: acc
+
+  defp pedazo({:data, datos}, %{retenidas: r} = acc) when r != nil do
+    if String.contains?(datos, @descargado),
+      do: %{acc | retenidas: nil, descargado: true},
+      else: pedazo({:data, datos}, soltar_retenidas(acc))
+  end
 
   defp pedazo({:data, datos}, acc) do
     send(acc.conexion, {:wicker, :pedazo, datos})
@@ -308,6 +345,13 @@ defmodule Wicker.Proxy do
   end
 
   defp pedazo(_trailers, acc), do: acc
+
+  defp soltar_retenidas(%{retenidas: nil} = acc), do: acc
+
+  defp soltar_retenidas(acc) do
+    send(acc.conexion, {:wicker, :inicio, acc.status, acc.retenidas})
+    %{acc | retenidas: nil}
+  end
 
   # En SSE, `usage` o `timings` vienen en el último evento antes de `[DONE]`:
   # solo se guarda ese, y lo que quedó a medias de una línea.

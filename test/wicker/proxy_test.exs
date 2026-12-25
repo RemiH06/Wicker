@@ -207,6 +207,38 @@ defmodule Wicker.ProxyTest do
     assert Turno.pedir(ctx.turno, :bajo) == :ok
   end
 
+  # Lo que manda llama-swap v264 cuando descargan el modelo que alguien esperaba.
+  @descargado {500, "unspecific error: group: model unloaded"}
+
+  test "si descargan el modelo mientras carga, 503 con Retry-After en vez del 500", ctx do
+    url = wicker(ctx, falso(error: @descargado), :medio)
+
+    for stream <- [false, true] do
+      r = pedir(url, "carga", stream: stream)
+      assert r.status == 503 and reintento(r) == "60"
+      assert %{"error" => %{"type" => "wicker"}} = JSON.decode!(texto(r))
+    end
+
+    assert [%{"estado" => 503, "rechazo" => "descargado"}, _] = lineas(ctx.registro, 2)
+    # Soltó el turno.
+    assert Turno.pedir(ctx.turno, :alto, 500) == :ok
+  end
+
+  test "cualquier otro 500 de llama-swap pasa tal cual", ctx do
+    llama = falso(error: {500, "unspecific error: otra cosa"})
+    via = pedir(wicker(ctx, llama, :medio), "falla", stream: false)
+
+    assert via.status == 500 and texto(via) == texto(pedir(llama, "falla", stream: false))
+    assert List.keyfind(via.cabeceras, "retry-after", 0) == nil
+    assert [%{"estado" => 500} = l] = lineas(ctx.registro, 1)
+    refute Map.has_key?(l, "rechazo")
+  end
+
+  test "un 500 sin cuerpo también llega", ctx do
+    vacio = escuchar(fn conn, _ -> Plug.Conn.send_resp(conn, 500, "") end)
+    assert pedir(wicker(ctx, vacio, :medio), "nada", stream: false).status == 500
+  end
+
   test "una ruta que Wicker no atiende da 404 sin tocar llama-swap", ctx do
     url = wicker(ctx, falso(), :alto)
 

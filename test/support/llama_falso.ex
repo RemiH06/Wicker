@@ -7,6 +7,7 @@ defmodule Wicker.LlamaFalso do
   - `:fichas` y `:retardo` (ms antes de cada ficha) para el streaming.
   - `:horno`: función sin argumentos que da `{marcha, cargados}` para `/api/profiles` y
     `/running`, con las marchas de Bakery. Una función para que la prueba lo cambie a media fila.
+  - `:error`: `{status, mensaje}` para contestar como los errores propios de llama-swap.
 
   La etiqueta es el contenido del primer mensaje, y cada ficha lo repite: así
   la prueba de RF-07 sabe que el texto pasó por Wicker y puede buscarlo en el log.
@@ -20,7 +21,7 @@ defmodule Wicker.LlamaFalso do
   @impl true
   def init(opts) do
     Map.merge(
-      %{fichas: 3, retardo: 0, avisar: nil, horno: fn -> {"alta", ["bonsai"]} end},
+      %{fichas: 3, retardo: 0, avisar: nil, error: nil, horno: fn -> {"alta", ["bonsai"]} end},
       Map.new(opts)
     )
   end
@@ -61,35 +62,45 @@ defmodule Wicker.LlamaFalso do
     avisar(o, {:llama, :inicio, etiqueta, get_req_header(conn, "authorization")})
     avisar(o, {:llama, :cuerpo, etiqueta, peticion})
 
-    conn =
-      if peticion["stream"] do
-        conn = conn |> put_resp_content_type("text/event-stream") |> send_chunked(200)
-
-        conn =
-          Enum.reduce(1..o.fichas, conn, fn i, conn ->
-            Process.sleep(o.retardo)
-            evento(conn, %{choices: [%{delta: %{content: "#{etiqueta} #{i} "}}]})
-          end)
-
-        conn
-        |> evento(%{
-          choices: [%{delta: %{}, finish_reason: "stop"}],
-          timings: %{prompt_n: 7, predicted_n: o.fichas}
-        })
-        |> enviar("data: [DONE]\n\n")
-      else
-        respuesta = %{
-          choices: [%{message: %{role: "assistant", content: "eco: #{etiqueta}"}}],
-          usage: %{prompt_tokens: 7, completion_tokens: 2}
-        }
-
-        conn
-        |> put_resp_content_type("application/json")
-        |> send_resp(200, JSON.encode!(respuesta))
-      end
+    conn = if o.error, do: fallar(conn, o.error), else: responder(conn, peticion, etiqueta, o)
 
     avisar(o, {:llama, :fin, etiqueta})
     conn
+  end
+
+  # El sobre de `swaputil.SendResponse` (llama-swap v264): JSON aunque se haya pedido streaming.
+  defp fallar(conn, {status, mensaje}) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, JSON.encode!(%{error: %{message: mensaje, code: status}}))
+  end
+
+  defp responder(conn, peticion, etiqueta, o) do
+    if peticion["stream"] do
+      conn = conn |> put_resp_content_type("text/event-stream") |> send_chunked(200)
+
+      conn =
+        Enum.reduce(1..o.fichas, conn, fn i, conn ->
+          Process.sleep(o.retardo)
+          evento(conn, %{choices: [%{delta: %{content: "#{etiqueta} #{i} "}}]})
+        end)
+
+      conn
+      |> evento(%{
+        choices: [%{delta: %{}, finish_reason: "stop"}],
+        timings: %{prompt_n: 7, predicted_n: o.fichas}
+      })
+      |> enviar("data: [DONE]\n\n")
+    else
+      respuesta = %{
+        choices: [%{message: %{role: "assistant", content: "eco: #{etiqueta}"}}],
+        usage: %{prompt_tokens: 7, completion_tokens: 2}
+      }
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, JSON.encode!(respuesta))
+    end
   end
 
   defp json(conn, datos) do
