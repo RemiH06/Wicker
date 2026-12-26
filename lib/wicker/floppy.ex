@@ -1,10 +1,11 @@
 defmodule Wicker.Floppy do
   @moduledoc """
-  Clientes con floppy (RF-10 a RF-12): una llave atada a una colección de Doll. Cada respuesta trae
-  al menos una cita comprobada o es «No encontrado».
+  Clientes con floppy (RF-10 a RF-12): una llave atada a una colección de Doll. La respuesta son
+  solo citas textuales de esa colección, comprobadas, o «No encontrado».
 
-  Límite: Doll comprueba las citas, no el resto del texto. Una pregunta que mezcla algo de la
-  colección con algo ajeno puede sacar las dos respuestas (3 de 13 intentos en el piloto).
+  Lo que redacta el modelo no sale: una cita real no prueba el resto del texto, y una pregunta que
+  mezcla algo de la colección con algo ajeno sacaba las dos respuestas. De eso se encarga Doll, que
+  arma el `final`.
 
   Doll (`doll servir`) busca, arma el cuerpo del chat y verifica las citas, sin llamar al modelo.
   Wicker pone la llave, el turno, el nivel y las cuotas, y es el único que habla con llama-swap:
