@@ -9,7 +9,7 @@
 #   WICKER_LLAMA_SWAP_LLAVE=<llave de llama-swap>
 #   WICKER_CLIENTES=/app/clientes/clientes.json
 #   WICKER_ADMIN_LLAVE=<secreto del puerto de administración, el mismo que tiene el panel de Bakery>
-#   WICKER_DOLL=http://<contenedor de Doll>:8130   (solo si hay clientes con floppy)
+#   WICKER_DOLL=http://doll:8130   (solo si hay clientes con floppy; Doll va con su propio compose)
 #   WICKER_ENTREGA_EQUIPO=<equipo>.cloudflareaccess.com
 #   WICKER_ENTREGA_AUD=<AUD de la app de Access que protege la página de entrega>
 #   WICKER_ENTREGA_API=https://<hostname de la API>/v1
@@ -52,7 +52,8 @@ services:
       WICKER_ESPERA_BAJO_S: "80"
     # `wicker-linneo`: interna y solo con la API de LinNeo (35.LinNeo/ops/compose.prod.yml), para
     # que los servicios de externos en `wicker` no alcancen la API ni choquen con su alias `api`.
-    networks: [wicker, wicker-linneo]
+    # `wicker-doll`: solo Wicker y Doll (`doll servir`, que no pide llave).
+    networks: [wicker, wicker-linneo, wicker-doll]
     volumes:
       - registro:/app/log
       - ${HOME}/.config/wicker-clientes:/app/clientes
@@ -69,6 +70,13 @@ networks:
   wicker-linneo:
     name: wicker-linneo
     internal: true
+  # Interna y además `isolated`: el host tampoco tiene dirección en ella, así que Doll no alcanza sus
+  # servicios ni el host a Doll.
+  wicker-doll:
+    name: wicker-doll
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
 
 volumes:
   registro:

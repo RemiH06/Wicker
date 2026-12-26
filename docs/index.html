@@ -500,14 +500,14 @@ footer p + p { margin-top: 6px; }
 
     <section id="floppy" class="revela">
       <h2>Clientes con floppy</h2>
-      <p>Una llave puede quedar atada a una colección de documentos de <a href="https://github.com/RemiH06/Doll">Doll</a>. Solo contesta con lo que dice esa colección, con citas comprobadas o «No encontrado», y nunca como chat libre. Para el cliente es la misma API.</p>
+      <p>Una llave puede quedar atada a una colección de documentos de <a href="https://github.com/RemiH06/Doll">Doll</a>. Cada respuesta trae al menos una cita comprobada o es «No encontrado». Para el cliente es la misma API.</p>
       <ol class="flujo">
         <li><strong>Pregunta</strong><p class="tenue">Se toma solo el último mensaje del usuario. Modelo, <code>system</code>, herramientas y formato del cliente se ignoran, y no hay preguntas de seguimiento.</p></li>
         <li><strong>Doll busca</strong> <span class="etiqueta">sin turno</span><p class="tenue">Devuelve el prompt con los fragmentos, o «No encontrado» sin gastar GPU.</p></li>
         <li><strong>El modelo contesta</strong> <span class="etiqueta">un turno</span><p class="tenue">Con el nivel y las cuotas de la llave.</p></li>
         <li><strong>Doll verifica</strong> <span class="etiqueta">sin turno</span><p class="tenue">Si una cita no existe, el modelo tiene un segundo y último intento. Con <code>stream: true</code>, el texto llega en un solo evento, ya verificado.</p></li>
       </ol>
-      <p class="nota">Si Doll no contesta o no conoce el floppy, la respuesta es 503. Una cita comprobada prueba que el texto existe en la colección, no que conteste bien la pregunta.</p>
+      <p class="nota">Si Doll no contesta o no conoce el floppy, la respuesta es 503. Una cita comprobada prueba que ese texto existe en la colección, no que conteste bien la pregunta ni que el resto de la respuesta salga de ahí: si una pregunta mezcla algo que sí está con algo que no, el modelo puede contestar las dos cosas.</p>
     </section>
 
     <section id="configuracion" class="revela">
