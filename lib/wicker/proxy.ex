@@ -22,10 +22,13 @@ defmodule Wicker.Proxy do
   En cualquier entrada, si descargan el modelo mientras carga (el vigilante, porque abrió
   un juego), llama-swap contesta un 500 genérico: sale como 503, porque sí conviene reintentar.
   Los 503 y 429 llevan `Retry-After`.
+
+  Un cliente con floppy no pasa por aquí tal cual: lo atiende `Wicker.Floppy`, con la misma tarea
+  aparte, el mismo turno y las mismas reglas de su nivel.
   """
   import Plug.Conn
 
-  alias Wicker.{Cuota, Registro, Turno}
+  alias Wicker.{Cuota, Floppy, Registro, Turno}
 
   @limite_cuerpo 20_000_000
   # Entre pedazos: llama-swap puede tardar minutos en cargar un modelo antes del primero.
@@ -49,7 +52,10 @@ defmodule Wicker.Proxy do
     end
   end
 
-  # Una entrada restringida solo ve los modelos que puede pedir (RF-02).
+  # Un cliente con floppy, o en una entrada restringida, solo ve lo que puede pedir (RF-02).
+  defp permitidos(r, %{cliente: %{floppy: f}} = o) when is_binary(f),
+    do: permitidos(r, %{o | cliente: nil, modelos: Floppy.modelos()})
+
   defp permitidos(%{status: 200, body: cuerpo}, %{modelos: modelos}) when is_list(modelos) do
     case JSON.decode(cuerpo) do
       {:ok, %{"data" => lista} = l} when is_list(lista) ->
@@ -64,7 +70,7 @@ defmodule Wicker.Proxy do
 
   def completar(conn, o) do
     case read_body(conn, length: @limite_cuerpo) do
-      {:ok, cuerpo, conn} -> reenviar(conn, cuerpo, o)
+      {:ok, cuerpo, conn} -> despachar(conn, cuerpo, o)
       {:more, _, conn} -> error(conn, 413, "cuerpo demasiado grande")
       {:error, _} -> error(conn, 400, "no se pudo leer el cuerpo")
     end
@@ -76,19 +82,24 @@ defmodule Wicker.Proxy do
     |> send_resp(status, JSON.encode!(%{error: %{message: mensaje, type: "wicker"}}))
   end
 
-  defp reenviar(conn, cuerpo, o) do
+  defp despachar(conn, cuerpo, %{cliente: %{floppy: f}} = o) when is_binary(f),
+    do: Floppy.completar(conn, cuerpo, o)
+
+  defp despachar(conn, cuerpo, o) do
     cuerpo = acotar(cuerpo, o.tope)
 
     peticion =
       Finch.build(:post, o.llama_swap <> "/v1/chat/completions", cabeceras(conn, o), cuerpo)
 
+    en_tarea(conn, o, &atender(&1, peticion, modelo(cuerpo), o))
+  end
+
+  @doc false
+  # Corre `atender` en una tarea aparte con el pid de la conexión, y escribe al cliente lo que la
+  # tarea le mande: `{:wicker, :inicio | :pedazo | :fin | :rechazo, ...}`.
+  def en_tarea(conn, o, atender) do
     conexion = self()
-
-    {:ok, tarea} =
-      Task.Supervisor.start_child(o.tareas, fn ->
-        atender(conexion, peticion, modelo(cuerpo), o)
-      end)
-
+    {:ok, tarea} = Task.Supervisor.start_child(o.tareas, fn -> atender.(conexion) end)
     retransmitir(conn, tarea, Process.monitor(tarea))
   end
 
@@ -165,10 +176,12 @@ defmodule Wicker.Proxy do
     with :ok <- cuota(o), do: formarse(peticion, modelo, o)
   end
 
-  defp formarse(_peticion, _modelo, %{modelos: nil} = o),
+  @doc false
+  # `:ok` con el turno tomado, o el rechazo sin él.
+  def formarse(_peticion, _modelo, %{modelos: nil} = o),
     do: Turno.pedir(o.turno, o.nivel, :infinity, nombre(o))
 
-  defp formarse(peticion, modelo, o) do
+  def formarse(peticion, modelo, o) do
     with :ok <- permitido(modelo, o),
          :ok <- horno(peticion, modelo, o),
          :ok <- turno(o),
@@ -180,9 +193,10 @@ defmodule Wicker.Proxy do
     end
   end
 
-  defp cuota(%{cliente: nil}), do: :ok
+  @doc false
+  def cuota(%{cliente: nil}), do: :ok
 
-  defp cuota(o) do
+  def cuota(o) do
     case Cuota.pasar(o.cuota, o.cliente) do
       :ok ->
         :ok
@@ -290,8 +304,8 @@ defmodule Wicker.Proxy do
     acc = soltar_retenidas(acc)
 
     if acc.descargado do
-      mensaje = "descargaron el modelo mientras cargaba"
-      send(conexion, {:wicker, :rechazo, 503, mensaje, @reintento_apagado})
+      {:rechazo, status, _, mensaje, reintento} = rechazo_descargado()
+      send(conexion, {:wicker, :rechazo, status, mensaje, reintento})
     else
       send(conexion, {:wicker, :fin})
     end
@@ -316,6 +330,14 @@ defmodule Wicker.Proxy do
     Registro.anotar(o.registro, Map.merge(linea, rechazo))
   end
 
+  @doc false
+  def descargado?(cuerpo), do: String.contains?(cuerpo, @descargado)
+
+  @doc false
+  def rechazo_descargado do
+    {:rechazo, 503, "descargado", "descargaron el modelo mientras cargaba", @reintento_apagado}
+  end
+
   defp pedazo({:status, status}, acc), do: %{acc | status: status}
 
   # llama-swap manda sus errores de una sola escritura: con el primer pedazo basta para saber.
@@ -333,7 +355,7 @@ defmodule Wicker.Proxy do
   defp pedazo({:data, _}, %{descargado: true} = acc), do: acc
 
   defp pedazo({:data, datos}, %{retenidas: r} = acc) when r != nil do
-    if String.contains?(datos, @descargado),
+    if descargado?(datos),
       do: %{acc | retenidas: nil, descargado: true},
       else: pedazo({:data, datos}, soltar_retenidas(acc))
   end
@@ -377,7 +399,8 @@ defmodule Wicker.Proxy do
   defp fichas(%{ultimo: evento}) when is_binary(evento), do: fichas_de(evento)
   defp fichas(_), do: {nil, nil}
 
-  defp fichas_de(json) do
+  @doc false
+  def fichas_de(json) do
     case JSON.decode(json) do
       {:ok, %{"usage" => %{"prompt_tokens" => e, "completion_tokens" => s}}} -> {e, s}
       # llama-server manda `timings` aunque el cliente no pida `include_usage`.
@@ -398,9 +421,10 @@ defmodule Wicker.Proxy do
   # turno bajo a los de arriba. Se pisan las tres claves porque llama-server lee
   # `n_predict` antes que `max_tokens`; si el cliente pidió menos, se respeta lo suyo.
   # Un cuerpo que no es un objeto JSON pasa igual: llama-swap no sabría a qué modelo mandarlo.
-  defp acotar(cuerpo, nil), do: cuerpo
+  @doc false
+  def acotar(cuerpo, nil), do: cuerpo
 
-  defp acotar(cuerpo, tope) do
+  def acotar(cuerpo, tope) do
     case JSON.decode(cuerpo) do
       {:ok, %{} = p} ->
         pedido = for k <- @claves_tope, n = p[k], is_integer(n) and n > 0, do: n
@@ -437,5 +461,7 @@ defmodule Wicker.Proxy do
   defp nombre(_), do: nil
 
   defp ahora, do: System.monotonic_time(:millisecond)
-  defp segundos(ms), do: Float.round(ms / 1000, 3)
+
+  @doc false
+  def segundos(ms), do: Float.round(ms / 1000, 3)
 end

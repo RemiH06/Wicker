@@ -6,6 +6,9 @@ config :wicker,
   llave: System.get_env("WICKER_LLAMA_SWAP_LLAVE"),
   # Archivo de clientes y sus llaves (RF-01, ver Wicker.Clientes). Va junto con la llave de arriba.
   clientes: System.get_env("WICKER_CLIENTES"),
+  # Servicio de Doll (`doll servir`) para los clientes con floppy (Wicker.Floppy, RF-10). Sin él,
+  # esos clientes reciben 503.
+  doll: System.get_env("WICKER_DOLL"),
   registro: System.get_env("WICKER_REGISTRO", "log/uso.jsonl"),
   # Bearer del puerto de administración (ver Wicker.Admin). Sin ella, ese puerto no se abre.
   admin_llave: System.get_env("WICKER_ADMIN_LLAVE"),

@@ -9,6 +9,9 @@ defmodule Wicker.Router do
   Sin `clientes`, el nivel lo da solo la entrada (RF-00).
 
   Topes, lista blanca y espera máxima van por nivel (`niveles`), no por entrada.
+
+  `doll` es la URL del servicio de Doll para los clientes con floppy (`Wicker.Floppy`); sin ella,
+  esos clientes reciben 503.
   """
   use Plug.Router, copy_opts_to_assign: :wicker
 
@@ -31,7 +34,8 @@ defmodule Wicker.Router do
           cuota: Wicker.Cuota,
           llave: nil,
           clientes: nil,
-          niveles: %{}
+          niveles: %{},
+          doll: nil
         },
         Map.new(opts)
       )

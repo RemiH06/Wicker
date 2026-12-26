@@ -174,6 +174,7 @@ footer p + p { margin-top: 6px; }
         <li><a href="#instalar">Instalar</a></li>
         <li><a href="#usar">Usar la API</a></li>
         <li><a href="#como-funciona">Cómo funciona</a></li>
+        <li><a href="#floppy">Floppies</a></li>
         <li><a href="#configuracion">Configuración</a></li>
         <li><a href="#administrar">Administrar</a></li>
       </ul>
@@ -468,10 +469,11 @@ footer p + p { margin-top: 6px; }
       <div class="tabla"><table>
         <thead><tr><th scope="col">Respuesta</th><th scope="col">Qué significa y qué hacer</th></tr></thead>
         <tbody>
+          <tr><td><span class="cifra">400</span></td><td>El cuerpo no se pudo leer o, en una llave con floppy, falta el mensaje del usuario o la pregunta es demasiado larga.</td></tr>
           <tr><td><span class="cifra">401</span></td><td>Llave desconocida o sin llave.</td></tr>
           <tr><td><span class="cifra">403</span></td><td>Esa entrada no atiende ese modelo. El nivel bajo solo pide los de su lista.</td></tr>
           <tr><td><span class="cifra">429</span></td><td>Se acabó la cuota por minuto o las fichas del día (día de Guadalajara). Espera lo que diga <code>Retry-After</code>.</td></tr>
-          <tr><td><span class="cifra">503</span></td><td>No hay turno: la fila está llena, la GPU tiene otro modelo cargado, el horno está apagado o se apagó mientras cargaba tu modelo. Reintenta tras <code>Retry-After</code>.</td></tr>
+          <tr><td><span class="cifra">503</span></td><td>No hay turno: la fila está llena, la GPU tiene otro modelo cargado, el horno está apagado o se apagó mientras cargaba tu modelo. En una llave con floppy, también si Doll no contesta. Reintenta tras <code>Retry-After</code>.</td></tr>
           <tr><td><span class="cifra">502</span></td><td>llama-swap no responde o respondió algo que no es JSON.</td></tr>
         </tbody>
       </table></div>
@@ -496,6 +498,18 @@ footer p + p { margin-top: 6px; }
       </ol>
     </section>
 
+    <section id="floppy" class="revela">
+      <h2>Clientes con floppy</h2>
+      <p>Una llave puede quedar atada a una colección de documentos de <a href="https://github.com/RemiH06/Doll">Doll</a>. Solo contesta con lo que dice esa colección, con citas comprobadas o «No encontrado», y nunca como chat libre. Para el cliente es la misma API.</p>
+      <ol class="flujo">
+        <li><strong>Pregunta</strong><p class="tenue">Se toma solo el último mensaje del usuario. Modelo, <code>system</code>, herramientas y formato del cliente se ignoran, y no hay preguntas de seguimiento.</p></li>
+        <li><strong>Doll busca</strong> <span class="etiqueta">sin turno</span><p class="tenue">Devuelve el prompt con los fragmentos, o «No encontrado» sin gastar GPU.</p></li>
+        <li><strong>El modelo contesta</strong> <span class="etiqueta">un turno</span><p class="tenue">Con el nivel y las cuotas de la llave.</p></li>
+        <li><strong>Doll verifica</strong> <span class="etiqueta">sin turno</span><p class="tenue">Si una cita no existe, el modelo tiene un segundo y último intento. Con <code>stream: true</code>, el texto llega en un solo evento, ya verificado.</p></li>
+      </ol>
+      <p class="nota">Si Doll no contesta o no conoce el floppy, la respuesta es 503. Una cita comprobada prueba que el texto existe en la colección, no que conteste bien la pregunta.</p>
+    </section>
+
     <section id="configuracion" class="revela">
       <h2>Configuración</h2>
       <p>Wicker se configura con variables de entorno. Las que van en pareja fallan cerradas: con una y sin la otra, Wicker no arranca.</p>
@@ -505,6 +519,7 @@ footer p + p { margin-top: 6px; }
           <tr><td><code>WICKER_LLAMA_SWAP</code></td><td>URL de llama-swap. Por defecto <code>http://127.0.0.1:8090</code>.</td></tr>
           <tr><td><code>WICKER_LLAMA_SWAP_LLAVE</code></td><td>Llave de llama-swap. Va junto con <code>WICKER_CLIENTES</code>.</td></tr>
           <tr><td><code>WICKER_CLIENTES</code></td><td>Ruta del archivo de clientes. Sin él, el nivel lo da solo el puerto de entrada.</td></tr>
+          <tr><td><code>WICKER_DOLL</code></td><td>URL del servicio de Doll (<code>doll servir</code>) para los clientes con floppy. Sin ella reciben 503. No pide llave: va en loopback o en una red interna.</td></tr>
           <tr><td><code>WICKER_REGISTRO</code></td><td>Ruta del registro de uso. Por defecto <code>log/uso.jsonl</code>.</td></tr>
           <tr><td><code>WICKER_GRACIA_MS</code></td><td>Cuánto se guarda el turno tras un turno alto. Por defecto <span class="cifra">300</span>; <code>0</code> la apaga.</td></tr>
           <tr><td><code>WICKER_TOPE_BAJO</code></td><td>Tope de fichas de salida por respuesta del nivel bajo. Por defecto <span class="cifra">1024</span>.</td></tr>
@@ -537,8 +552,8 @@ footer p + p { margin-top: 6px; }
         <tbody>
           <tr><td><code>GET /estado</code></td><td>Quién tiene el turno, quién espera por nivel y la marcha de llama-swap.</td></tr>
           <tr><td><code>GET /uso</code></td><td>Clientes con sus cuotas y lo que gastaron hoy y en 7 días.</td></tr>
-          <tr><td><code>POST /clientes</code></td><td>Crea un cliente con <code>nombre</code>, <code>nivel</code> y cuotas opcionales. Devuelve su llave: es la única vez que se ve.</td></tr>
-          <tr><td><code>PATCH /clientes/:nombre</code></td><td>Cambia <code>nivel</code>, <code>por_minuto</code> o <code>fichas_dia</code>. <code>null</code> quita la cuota.</td></tr>
+          <tr><td><code>POST /clientes</code></td><td>Crea un cliente con <code>nombre</code>, <code>nivel</code> y, si acaso, cuotas y <code>floppy</code>. Devuelve su llave: es la única vez que se ve.</td></tr>
+          <tr><td><code>PATCH /clientes/:nombre</code></td><td>Cambia <code>nivel</code>, <code>por_minuto</code>, <code>fichas_dia</code> o <code>floppy</code>. <code>null</code> quita la cuota o el floppy; sin floppy, la llave vuelve a ser de chat normal.</td></tr>
           <tr><td><code>DELETE /clientes/:nombre</code></td><td>Revoca al cliente.</td></tr>
           <tr><td><code>GET</code> · <code>POST /entregas</code><br><code>DELETE /entregas/:nombre</code></td><td>Órdenes de entrega única: se aparta un cliente para un correo sin que nadie vea su llave.</td></tr>
         </tbody>

@@ -5,9 +5,11 @@ defmodule Wicker.Clientes do
 
       [{"nombre": "baker", "nivel": "alto", "sha256": "<64 hex>"},
        {"nombre": "webui", "nivel": "bajo", "sha256": "<64 hex>",
-        "por_minuto": 20, "fichas_dia": 200000}]
+        "por_minuto": 20, "fichas_dia": 200000},
+       {"nombre": "docs", "nivel": "bajo", "sha256": "<64 hex>", "floppy": "docs-iro"}]
 
-  Las cuotas (RF-06) son opcionales: sin ellas no hay límite. El nombre va en minúsculas, cifras,
+  Las cuotas (RF-06) son opcionales: sin ellas no hay límite. Con `floppy` (RF-10), la llave solo
+  contesta con esa colección de Doll (`Wicker.Floppy`); sin él, es chat normal. El nombre va en minúsculas, cifras,
   `-` y `_` (hasta 40): termina en el registro y en las rutas de administración.
   Una llave nueva a mano: `k=$(openssl rand -hex 32); printf %s "$k" | sha256sum`.
 
@@ -22,9 +24,11 @@ defmodule Wicker.Clientes do
   """
   use GenServer
 
-  @campos ~w(nombre nivel sha256 por_minuto fichas_dia)
-  @cambiables ~w(nivel por_minuto fichas_dia)
+  @campos ~w(nombre nivel sha256 por_minuto fichas_dia floppy)
+  @cambiables ~w(nivel por_minuto fichas_dia floppy)
   @nombre ~r/\A[a-z0-9][a-z0-9_-]{0,39}\z/
+  # La regla de Doll: con el nombre arma una ruta, así que nada de `..` ni diagonales.
+  @floppy ~r/\A\w[\w.-]*\z/u
 
   def start_link(opts) do
     {nombre, opts} = Keyword.pop(opts, :name, __MODULE__)
@@ -38,8 +42,8 @@ defmodule Wicker.Clientes do
   def listar(server), do: GenServer.call(server, :listar)
 
   @doc """
-  Crea un cliente con una llave nueva. `datos` trae `nombre`, `nivel` y las cuotas opcionales, con
-  llaves de texto como el JSON. Devuelve `{:ok, llave, cliente}`: la llave no se guarda en ningún
+  Crea un cliente con una llave nueva. `datos` trae `nombre`, `nivel` y, si acaso, cuotas y
+  `floppy`, con llaves de texto como el JSON. Devuelve `{:ok, llave, cliente}`: la llave no se guarda en ningún
   lado y no se puede volver a pedir.
   """
   def crear(server, datos), do: GenServer.call(server, {:crear, datos})
@@ -47,7 +51,10 @@ defmodule Wicker.Clientes do
   @doc "`:ok` si `crear/2` aceptaría estos datos ahora, sin crear nada ni escribir."
   def revisar(server, datos), do: GenServer.call(server, {:revisar, datos})
 
-  @doc "Cambia `nivel`, `por_minuto` o `fichas_dia`. Una cuota en nil la quita."
+  @doc """
+  Cambia `nivel`, `por_minuto`, `fichas_dia` o `floppy`. Una cuota en nil la quita. Un `floppy` en
+  nil también, y con eso la llave vuelve a ser de chat normal.
+  """
   def cambiar(server, nombre, cambios), do: GenServer.call(server, {:cambiar, nombre, cambios})
 
   @doc "Borra al cliente: su llave deja de servir en la siguiente petición."
@@ -147,7 +154,8 @@ defmodule Wicker.Clientes do
       "nivel" => Atom.to_string(c.nivel),
       "sha256" => sha,
       "por_minuto" => c.por_minuto,
-      "fichas_dia" => c.fichas_dia
+      "fichas_dia" => c.fichas_dia,
+      "floppy" => c.floppy
     }
     |> sin_nulos()
   end
@@ -193,13 +201,17 @@ defmodule Wicker.Clientes do
       not (is_binary(sha) and sha =~ ~r/\A[0-9a-f]{64}\z/) ->
         raise ArgumentError, "clientes: #{nombre} sin sha256 válido"
 
+      not (is_nil(c["floppy"]) or (is_binary(c["floppy"]) and c["floppy"] =~ @floppy)) ->
+        raise ArgumentError, "clientes: #{nombre} tiene un floppy inválido"
+
       true ->
         %{
           nombre: nombre,
           nivel: String.to_existing_atom(nivel),
           sha256: sha,
           por_minuto: limite!(c, "por_minuto"),
-          fichas_dia: limite!(c, "fichas_dia")
+          fichas_dia: limite!(c, "fichas_dia"),
+          floppy: c["floppy"]
         }
     end
   end

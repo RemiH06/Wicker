@@ -52,6 +52,8 @@ k=$(openssl rand -hex 32); printf %s "$k" | sha256sum   # guarda $k para el clie
  {"nombre": "webui", "nivel": "bajo", "sha256": "<64 hex>", "por_minuto": 20, "fichas_dia": 200000}]
 ```
 
+Con `"floppy": "<nombre>"`, la llave de ese cliente solo contesta con esa colección de documentos (ver [Funcionalidades](#funcionalidades)).
+
 4. Poner la configuración en `~/.config/wicker.env` (ver [Argumentos de ejecución](#argumentos-de-ejecución)) y levantar la versión de producción. Publica 8063, 8064, 8066 y 8067 solo en `127.0.0.1`.
 
 ```bash
@@ -75,6 +77,7 @@ Wicker se configura con variables de entorno.
 - `WICKER_ENTREGA_EQUIPO`, `WICKER_ENTREGA_AUD` y `WICKER_ENTREGA_API` abren la página de entrega (8067): el dominio del equipo de Cloudflare Access, el AUD de la app de Access que la protege y la base de la API que se le da al cliente. Van las tres o ninguna, y piden `WICKER_CLIENTES`.
 - `WICKER_TELEGRAM_TOKEN` token del bot de Telegram. Sin él, el adaptador no arranca. Con él pide `WICKER_TELEGRAM_LLAVE` (llave de un cliente de `WICKER_CLIENTES`, de preferencia bajo y solo para el bot) y `WICKER_TELEGRAM_PERMITIDOS` (IDs de usuario de Telegram separados por comas).
 - `WICKER_TELEGRAM_MODELO` modelo que usa el bot (por defecto `principal`) y `WICKER_TELEGRAM_API` la API de Wicker a la que llama (por defecto la entrada baja del mismo contenedor, `http://127.0.0.1:8064/v1`).
+- `WICKER_DOLL` URL del servicio de [Doll](https://github.com/RemiH06/Doll) (`doll servir`) para los clientes con floppy. Sin ella, esos clientes reciben 503. Ese servicio no pide llave: va en loopback o en una red interna, nunca publicado.
 - `WICKER_REGISTRO` ruta del registro de uso (por defecto `log/uso.jsonl`).
 - `WICKER_GRACIA_MS` cuánto se guarda el turno para un nivel alto que acaba de terminar (por defecto 300; 0 la apaga).
 - `WICKER_TOPE_BAJO` tope de fichas de salida por respuesta del nivel bajo (por defecto 1024).
@@ -89,8 +92,9 @@ Wicker se configura con variables de entorno.
 - Llaves por cliente con hash. El nivel de una petición es el menor entre el de su llave y el de su puerto de entrada: el puerto es un techo, así que una llave alta filtrada no sirve como alta por la entrada pública.
 - Cuotas por cliente: peticiones por minuto y fichas de salida por día (día de Guadalajara), con 429 y `Retry-After`. Las fichas del día se reconstruyen del registro al reiniciar.
 - Reglas del nivel bajo: lista blanca de modelos, tope de fichas, espera acotada en la fila, y nunca saca un modelo cargado de la GPU (lee la marcha y lo cargado en llama-swap antes de formarse y otra vez al tomar el turno).
+- Clientes con floppy: una llave que solo contesta con lo que dice una colección de [Doll](https://github.com/RemiH06/Doll), con citas comprobadas o «No encontrado», y nunca como chat libre. De cada petición se toma solo el último mensaje del usuario; modelo, `system` y herramientas del cliente se ignoran. Doll busca, arma el prompt y verifica las citas; Wicker pone el turno, el nivel y las cuotas. Si Doll falla o no conoce el floppy, 503. Con `stream: true` el texto llega en un solo evento, ya verificado. Una cita comprobada prueba que el texto existe en la colección, no que conteste bien la pregunta.
 - Registro de uso en JSON por línea, solo con etiquetas y números: cliente, nivel, modelo, tiempos, fichas y motivo de rechazo. El contenido de los mensajes nunca se escribe.
-- Administración en un puerto aparte, solo loopback y con su propio secreto: estado del turno y la fila, marcha de llama-swap, uso por cliente (hoy y 7 días), y alta, cambio y baja de clientes sin reiniciar. La llave de un cliente nuevo se entrega una sola vez. El panel de Bakery la usa para su hoja "Wicker".
+- Administración en un puerto aparte, solo loopback y con su propio secreto: estado del turno y la fila, marcha de llama-swap, uso por cliente (hoy y 7 días), y alta, cambio (nivel, cuotas y floppy) y baja de clientes sin reiniciar. La llave de un cliente nuevo se entrega una sola vez. El panel de Bakery la usa para su hoja "Wicker".
 - Entrega única tras iniciar sesión: la administración aparta un cliente para un correo y nadie ve su llave. Esa persona entra a `/entrega` detrás de Cloudflare Access; Wicker verifica la firma del JWT de Access, crea el cliente en ese momento y le muestra una sola vez la base de la API y la llave (y, si la orden trae token de servicio de Access, los archivos de Qwen Code listos). La orden se borra al entregarse o a las 72 h. La llave nunca queda guardada en claro.
 - Adaptador de Telegram: un cliente más, con su propia llave, cuota y nivel. Le pregunta a Telegram por mensajes nuevos (long polling), así que no abre puertos. Solo contesta en chats privados de una lista de IDs; a los demás no les responde. Cada chat es una conversación cuyo historial vive solo en memoria, con tope, y se borra con `/nuevo`, tras 6 horas sin mensajes o al reiniciar. Si el adaptador cae, el supervisor lo levanta.
 - Contenedor de solo lectura, sin capacidades, sin distribución de Erlang y con tope de 200 MB de memoria.

@@ -9,6 +9,7 @@
 #   WICKER_LLAMA_SWAP_LLAVE=<llave de llama-swap>
 #   WICKER_CLIENTES=/app/clientes/clientes.json
 #   WICKER_ADMIN_LLAVE=<secreto del puerto de administración, el mismo que tiene el panel de Bakery>
+#   WICKER_DOLL=http://<contenedor de Doll>:8130   (solo si hay clientes con floppy)
 #   WICKER_ENTREGA_EQUIPO=<equipo>.cloudflareaccess.com
 #   WICKER_ENTREGA_AUD=<AUD de la app de Access que protege la página de entrega>
 #   WICKER_ENTREGA_API=https://<hostname de la API>/v1

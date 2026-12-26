@@ -74,7 +74,8 @@ defmodule Wicker.AdminTest do
              "nombre" => "nuevo",
              "nivel" => "alto",
              "por_minuto" => 5,
-             "fichas_dia" => nil
+             "fichas_dia" => nil,
+             "floppy" => nil
            }
 
     llave = r.body["llave"]
@@ -93,6 +94,25 @@ defmodule Wicker.AdminTest do
     assert admin(ctx, :delete, "/clientes/nuevo").status == 200
     assert modelos(ctx, llave) == 401
     assert modelos(ctx, "de-remi") == ["principal", "qwen"]
+  end
+
+  test "RF-10: el floppy se pone, se cambia y se quita sin reiniciar", ctx do
+    r = admin(ctx, :post, "/clientes", %{nombre: "docs", nivel: "alto", floppy: "docs-iro"})
+    assert r.status == 201 and r.body["cliente"]["floppy"] == "docs-iro"
+    llave = r.body["llave"]
+    # Atado a un floppy solo ve `principal`, aunque su nivel sea alto.
+    assert modelos(ctx, llave) == ["principal"]
+
+    assert admin(ctx, :patch, "/clientes/docs", %{floppy: "../boveda"}).status == 422
+
+    assert admin(ctx, :patch, "/clientes/docs", %{floppy: "otro"}).body["cliente"]["floppy"] ==
+             "otro"
+
+    listados = admin(ctx, :get, "/uso").body["clientes"]
+    assert %{"floppy" => "otro"} = Enum.find(listados, &(&1["nombre"] == "docs"))
+
+    assert admin(ctx, :patch, "/clientes/docs", %{floppy: nil}).status == 200
+    assert modelos(ctx, llave) == ["principal", "qwen"]
   end
 
   test "estado: turno y marcha; uso: clientes y lo que gastaron", ctx do

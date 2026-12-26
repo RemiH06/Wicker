@@ -6,7 +6,8 @@ defmodule Wicker.Admin do
   - `GET /estado`: quién tiene el turno, quién espera por nivel y la marcha de llama-swap.
   - `GET /uso`: los clientes con sus cuotas y lo que gastaron hoy y en 7 días (`Wicker.Uso`).
   - `POST /clientes`: crea uno y devuelve su llave, la única vez que se ve.
-  - `PATCH /clientes/:nombre`: cambia `nivel`, `por_minuto` o `fichas_dia` (null quita la cuota).
+  - `PATCH /clientes/:nombre`: cambia `nivel`, `por_minuto`, `fichas_dia` o `floppy`. Null quita la
+    cuota o el floppy; sin floppy, la llave vuelve a ser de chat normal.
   - `DELETE /clientes/:nombre`: lo revoca.
   - `GET /entregas`, `POST /entregas`, `DELETE /entregas/:nombre`: órdenes de entrega única
     (`Wicker.Entregas`, iteración 4d). Al crear una no sale llave: la ve el correo de la orden,

@@ -28,7 +28,7 @@ defmodule Wicker.Application do
 
     comun =
       [llave: llave, clientes: clientes, niveles: niveles] ++
-        (Application.get_all_env(:wicker) |> Keyword.take([:llama_swap, :registro]))
+        (Application.get_all_env(:wicker) |> Keyword.take([:llama_swap, :registro, :doll]))
 
     entradas =
       for {nivel, puerto} <- Application.fetch_env!(:wicker, :entradas) do

@@ -8,6 +8,7 @@ defmodule Wicker.LlamaFalso do
   - `:horno`: función sin argumentos que da `{marcha, cargados}` para `/api/profiles` y
     `/running`, con las marchas de Bakery. Una función para que la prueba lo cambie a media fila.
   - `:error`: `{status, mensaje}` para contestar como los errores propios de llama-swap.
+  - `:salida`: función de la petición al texto que contesta el modelo sin streaming.
 
   La etiqueta es el contenido del primer mensaje, y cada ficha lo repite: así
   la prueba de RF-07 sabe que el texto pasó por Wicker y puede buscarlo en el log.
@@ -21,7 +22,14 @@ defmodule Wicker.LlamaFalso do
   @impl true
   def init(opts) do
     Map.merge(
-      %{fichas: 3, retardo: 0, avisar: nil, error: nil, horno: fn -> {"alta", ["bonsai"]} end},
+      %{
+        fichas: 3,
+        retardo: 0,
+        avisar: nil,
+        error: nil,
+        salida: nil,
+        horno: fn -> {"alta", ["bonsai"]} end
+      },
       Map.new(opts)
     )
   end
@@ -92,8 +100,10 @@ defmodule Wicker.LlamaFalso do
       })
       |> enviar("data: [DONE]\n\n")
     else
+      contenido = if o.salida, do: o.salida.(peticion), else: "eco: #{etiqueta}"
+
       respuesta = %{
-        choices: [%{message: %{role: "assistant", content: "eco: #{etiqueta}"}}],
+        choices: [%{message: %{role: "assistant", content: contenido}}],
         usage: %{prompt_tokens: 7, completion_tokens: 2}
       }
 
