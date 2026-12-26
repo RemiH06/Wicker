@@ -15,6 +15,9 @@ defmodule Wicker.Proxy do
     cargado cambian mientras espera) se revisa el horno. Marcha sin modelo para lo
     pedido (`ninguna`): 503 al momento. Otro modelo cargado: 503, porque pedir el
     suyo lo sacaría. Con la GPU vacía sí entra: cargar no saca a nadie.
+  - Relevo: si lo cargado es el `relevo` de lo pedido en esa marcha (hoy `qwen` y `vision` por
+    `principal` en `alta`: lo que deja cargado un trabajo por lotes), se atiende con él en vez de
+    dar 503. Tampoco saca a nadie. Queda en el registro como `relevo`.
   - RF-04: si `espera_max` ms no le alcanzan para tomar el turno, 503.
 
   Cliente con cuota (RF-06): 429 antes de formarse si ya no le toca.
@@ -209,8 +212,8 @@ defmodule Wicker.Proxy do
     t0 = ahora()
 
     case entrar(peticion, modelo, o) do
-      :ok ->
-        responder(conexion, peticion, modelo, o, t0)
+      {:ok, peticion, relevo} ->
+        responder(conexion, peticion, modelo, relevo, o, t0)
 
       {:rechazo, status, motivo, mensaje, reintento} ->
         send(conexion, {:wicker, :rechazo, status, mensaje, reintento})
@@ -226,26 +229,40 @@ defmodule Wicker.Proxy do
     end
   end
 
-  # Devuelve :ok con el turno tomado, o el rechazo sin él.
   defp entrar(peticion, modelo, o) do
     with :ok <- cuota(o), do: formarse(peticion, modelo, o)
   end
 
   @doc false
-  # `:ok` con el turno tomado, o el rechazo sin él.
-  def formarse(_peticion, _modelo, %{modelos: nil} = o),
-    do: Turno.pedir(o.turno, o.nivel, :infinity, nombre(o))
+  # `{:ok, peticion, relevo}` con el turno tomado, o el rechazo sin él. `relevo` es el modelo que
+  # atiende en lugar del pedido (nil si es el pedido); la petición que se devuelve ya lo lleva.
+  def formarse(peticion, _modelo, %{modelos: nil} = o) do
+    with :ok <- Turno.pedir(o.turno, o.nivel, :infinity, nombre(o)), do: {:ok, peticion, nil}
+  end
 
   def formarse(peticion, modelo, o) do
     with :ok <- permitido(modelo, o),
-         :ok <- horno(peticion, modelo, o),
-         :ok <- turno(o),
-         # Con el turno en la mano: si ahora el horno dice que no, se suelta. Si dice :ok, el
-         # `with` lo devuelve tal cual por no casar con el patrón.
-         {:rechazo, _, _, _, _} = rechazo <- horno(peticion, modelo, o) do
-      Turno.soltar(o.turno)
-      rechazo
+         {:ok, _} <- horno(peticion, modelo, o),
+         :ok <- turno(o) do
+      # Con el turno en la mano: la marcha y lo cargado pudieron cambiar en la fila.
+      case horno(peticion, modelo, o) do
+        {:ok, nil} ->
+          {:ok, peticion, nil}
+
+        {:ok, relevo} ->
+          {:ok, con_modelo(peticion, relevo), relevo}
+
+        rechazo ->
+          Turno.soltar(o.turno)
+          rechazo
+      end
     end
+  end
+
+  # `modelo` salió de este mismo cuerpo, así que es un objeto JSON.
+  defp con_modelo(peticion, modelo) do
+    cuerpo = peticion.body |> JSON.decode!() |> Map.put("model", modelo) |> JSON.encode!()
+    %{peticion | body: cuerpo}
   end
 
   @doc false
@@ -283,7 +300,8 @@ defmodule Wicker.Proxy do
     end
   end
 
-  # RF-05: qué modelo atiende lo pedido en la marcha activa y si cargarlo sacaría a otro.
+  # RF-05: qué modelo atiende lo pedido en la marcha activa y si cargarlo sacaría a otro. `{:ok, nil}`
+  # si va tal cual, `{:ok, modelo}` si lo atiende el relevo ya cargado.
   # Consulta con la misma llave que la petición (la de Wicker o, sin clientes, la del cliente):
   # sin llave, llama-swap da 401 y eso se devuelve.
   defp horno(peticion, modelo, o) do
@@ -302,7 +320,10 @@ defmodule Wicker.Proxy do
           {:rechazo, 503, "apagado", "horno apagado (marcha #{activo})", @reintento_apagado}
 
         cargados == [] or quiere in cargados ->
-          :ok
+          {:ok, nil}
+
+        relevo = Enum.find(cargados, &({activo, modelo, &1} in (o.relevo || []))) ->
+          {:ok, relevo}
 
         true ->
           {:rechazo, 503, "ocupado", "la GPU tiene otro modelo cargado", @reintento_ocupado}
@@ -330,7 +351,7 @@ defmodule Wicker.Proxy do
     end
   end
 
-  defp responder(conexion, peticion, modelo, o, t0) do
+  defp responder(conexion, peticion, modelo, relevo, o, t0) do
     t1 = ahora()
 
     acc = %{
@@ -382,8 +403,14 @@ defmodule Wicker.Proxy do
     }
 
     rechazo = if acc.descargado, do: %{estado: 503, rechazo: "descargado"}, else: %{}
-    Registro.anotar(o.registro, Map.merge(linea, rechazo))
+    linea = linea |> Map.merge(rechazo) |> Map.merge(con_relevo(relevo))
+    Registro.anotar(o.registro, linea)
   end
+
+  @doc false
+  # Lo que se agrega al registro cuando atendió un relevo.
+  def con_relevo(nil), do: %{}
+  def con_relevo(relevo), do: %{relevo: relevo}
 
   @doc false
   def descargado?(cuerpo), do: String.contains?(cuerpo, @descargado)

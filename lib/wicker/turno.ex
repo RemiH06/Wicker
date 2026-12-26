@@ -13,6 +13,12 @@ defmodule Wicker.Turno do
   esperar una respuesta entera. Es la idea del planificador anticipatorio de
   discos. Costo: hasta `gracia` ms de GPU quieta cuando el alto no vuelve.
 
+  Paciencia: un nivel medio que pide sin pausas (un trabajo por lotes) no deja fuera a los bajos.
+  Cuando un medio suelta el turno y el bajo más viejo ya esperó `paciencia` ms, entra ese bajo, sin
+  ventana de gracia y aunque haya más medios formados. Al soltarlo sigue la prioridad de siempre, así
+  que entra a lo más un bajo por cada turno medio. Un alto que espera va antes, y una serie de altos
+  no cede: es el nivel de quien está frente a la pantalla.
+
   Quien tiene el turno lo suelta cuando llama-swap terminó de responder, no
   cuando el cliente se desconecta: cancelar del lado del cliente no libera al
   servidor. Si el proceso que lo tiene muere, el turno se libera solo.
@@ -26,10 +32,13 @@ defmodule Wicker.Turno do
 
   @niveles [:alto, :medio, :bajo]
   @gracia 300
+  # Con turnos medios de ~53 s, el primer bajo de la fila espera ~73 s en el peor caso: cabe en los
+  # 80 s de `espera_max` de producción.
+  @paciencia 20_000
 
   def start_link(opts \\ []) do
     {nombre, opts} = Keyword.pop(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, Keyword.get(opts, :gracia, @gracia), name: nombre)
+    GenServer.start_link(__MODULE__, opts, name: nombre)
   end
 
   @doc "Los niveles, del más alto al más bajo."
@@ -53,10 +62,21 @@ defmodule Wicker.Turno do
   end
 
   @impl true
-  def init(gracia) when is_integer(gracia) and gracia >= 0 do
+  def init(opts) do
+    gracia = Keyword.get(opts, :gracia, @gracia)
+    paciencia = Keyword.get(opts, :paciencia, @paciencia)
+    true = is_integer(gracia) and gracia >= 0 and is_integer(paciencia) and paciencia >= 0
+
     # actual: nil o {pid, mref, nivel, quien}. reservado: nil o {nivel, ficha} mientras corre la gracia.
+    # En las filas, cada quien es {from, mref, quien, desde}.
     {:ok,
-     %{actual: nil, reservado: nil, gracia: gracia, filas: Map.new(@niveles, &{&1, :queue.new()})}}
+     %{
+       actual: nil,
+       reservado: nil,
+       gracia: gracia,
+       paciencia: paciencia,
+       filas: Map.new(@niveles, &{&1, :queue.new()})
+     }}
   end
 
   @impl true
@@ -81,7 +101,7 @@ defmodule Wicker.Turno do
     reservado = with {nivel, _} <- s.reservado, do: nivel
 
     filas =
-      Map.new(s.filas, fn {n, q} -> {n, for({_, _, quien} <- :queue.to_list(q), do: quien)} end)
+      Map.new(s.filas, fn {n, q} -> {n, for({_, _, quien, _} <- :queue.to_list(q), do: quien)} end)
 
     {:reply, %{actual: actual, reservado: reservado, filas: filas}, s}
   end
@@ -127,18 +147,18 @@ defmodule Wicker.Turno do
   defp formar(s, nivel, espera, quien, {pid, _} = from) do
     mref = Process.monitor(pid)
     if espera != :infinity, do: Process.send_after(self(), {:vencio, mref}, espera)
-    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref, quien}, &1))}
+    {:noreply, update_in(s.filas[nivel], &:queue.in({from, mref, quien, ahora()}, &1))}
   end
 
   # Saca de su fila a quien espera con `mref`; devuelve su `from`, o nil si no estaba.
   defp sacar(s, mref) do
     Enum.reduce(s.filas, {nil, s}, fn {nivel, q}, {encontrado, s} ->
-      case Enum.find(:queue.to_list(q), fn {_, r, _} -> r == mref end) do
+      case Enum.find(:queue.to_list(q), fn {_, r, _, _} -> r == mref end) do
         nil ->
           {encontrado, s}
 
-        {from, _, _} ->
-          {from, put_in(s.filas[nivel], :queue.filter(fn {_, r, _} -> r != mref end, q))}
+        {from, _, _, _} ->
+          {from, put_in(s.filas[nivel], :queue.filter(fn {_, r, _, _} -> r != mref end, q))}
       end
     end)
   end
@@ -149,9 +169,18 @@ defmodule Wicker.Turno do
     espera = primero(s)
 
     cond do
+      nivel == :medio and espera != :alto and impaciente?(s) -> entra(s, :bajo)
       not gracia?(s, nivel) -> siguiente(s)
       espera != nil and alcanza?(espera, {nivel, nil}) -> siguiente(s)
       true -> reservar(s, nivel)
+    end
+  end
+
+  # ¿El bajo más viejo ya esperó lo suyo?
+  defp impaciente?(s) do
+    case :queue.peek(s.filas.bajo) do
+      {:value, {_, _, _, desde}} -> ahora() - desde >= s.paciencia
+      :empty -> false
     end
   end
 
@@ -174,13 +203,17 @@ defmodule Wicker.Turno do
 
   defp siguiente(s) do
     case primero(s) do
-      nil ->
-        s
-
-      nivel ->
-        {{:value, {{pid, _} = from, mref, quien}}, resto} = :queue.out(s.filas[nivel])
-        GenServer.reply(from, :ok)
-        %{s | actual: {pid, mref, nivel, quien}, filas: %{s.filas | nivel => resto}}
+      nil -> s
+      nivel -> entra(s, nivel)
     end
   end
+
+  # Le da el turno al más viejo de la fila de `nivel`.
+  defp entra(s, nivel) do
+    {{:value, {{pid, _} = from, mref, quien, _}}, resto} = :queue.out(s.filas[nivel])
+    GenServer.reply(from, :ok)
+    %{s | actual: {pid, mref, nivel, quien}, filas: %{s.filas | nivel => resto}}
+  end
+
+  defp ahora, do: System.monotonic_time(:millisecond)
 end

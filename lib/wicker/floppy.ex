@@ -75,7 +75,16 @@ defmodule Wicker.Floppy do
 
   # `m` junta lo que va al registro y al `usage`: milisegundos, fichas e intentos.
   defp atender(conexion, consulta, sse, o) do
-    m = %{modelo: nil, intentos: 0, doll: 0, espera: 0, respuesta: 0, entrada: 0, salida: 0}
+    m = %{
+      modelo: nil,
+      relevo: nil,
+      intentos: 0,
+      doll: 0,
+      espera: 0,
+      respuesta: 0,
+      entrada: 0,
+      salida: 0
+    }
 
     {resultado, m} =
       case Proxy.cuota(o) do
@@ -170,13 +179,16 @@ defmodule Wicker.Floppy do
     {entrada, ms} = medir(fn -> Proxy.formarse(peticion, modelo, o) end)
     m = sumar(%{m | modelo: modelo}, %{espera: ms})
 
-    if entrada == :ok do
-      {r, ms} = medir(fn -> pedir_y_soltar(peticion, o) end)
-      {salida, {e, s}} = leer(r)
-      Cuota.sumar(o.cuota, o.cliente, s || 0)
-      {salida, sumar(m, %{intentos: 1, respuesta: ms, entrada: e || 0, salida: s || 0})}
-    else
-      {entrada, m}
+    case entrada do
+      {:ok, peticion, relevo} ->
+        {r, ms} = medir(fn -> pedir_y_soltar(peticion, o) end)
+        {salida, {e, s}} = leer(r)
+        Cuota.sumar(o.cuota, o.cliente, s || 0)
+        m = %{m | relevo: relevo || m.relevo}
+        {salida, sumar(m, %{intentos: 1, respuesta: ms, entrada: e || 0, salida: s || 0})}
+
+      rechazo ->
+        {rechazo, m}
     end
   end
 
@@ -259,7 +271,8 @@ defmodule Wicker.Floppy do
       fichas_salida: m.salida
     }
 
-    Registro.anotar(o.registro, Map.merge(linea, final))
+    linea = linea |> Map.merge(final) |> Map.merge(Proxy.con_relevo(m.relevo))
+    Registro.anotar(o.registro, linea)
   end
 
   defp sumar(m, nuevos), do: Map.merge(m, nuevos, fn _, a, b -> a + b end)

@@ -8,7 +8,7 @@ defmodule Wicker.Router do
   el puerto es un techo, así que una llave alta que entra por la entrada baja va como baja.
   Sin `clientes`, el nivel lo da solo la entrada (RF-00).
 
-  Topes, lista blanca y espera máxima van por nivel (`niveles`), no por entrada.
+  Topes, lista blanca, relevos y espera máxima van por nivel (`niveles`), no por entrada.
 
   `doll` es la URL del servicio de Doll para los clientes con floppy (`Wicker.Floppy`); sin ella,
   esos clientes reciben 503.
@@ -21,7 +21,7 @@ defmodule Wicker.Router do
   plug :match
   plug :dispatch
 
-  @sin_restriccion %{tope: nil, modelos: nil, espera_max: nil}
+  @sin_restriccion %{tope: nil, modelos: nil, espera_max: nil, relevo: nil}
 
   @impl true
   def init(opts) do

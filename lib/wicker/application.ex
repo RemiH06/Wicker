@@ -20,10 +20,11 @@ defmodule Wicker.Application do
     topes = Application.get_env(:wicker, :topes, [])
     modelos = Application.get_env(:wicker, :modelos, [])
     esperas = Application.get_env(:wicker, :esperas_ms, [])
+    relevos = Application.get_env(:wicker, :relevos, [])
 
     niveles =
       Map.new(Wicker.Turno.niveles(), fn n ->
-        {n, %{tope: topes[n], modelos: modelos[n], espera_max: esperas[n]}}
+        {n, %{tope: topes[n], modelos: modelos[n], espera_max: esperas[n], relevo: relevos[n]}}
       end)
 
     comun =
@@ -67,7 +68,9 @@ defmodule Wicker.Application do
         else: []
       ) ++
         [
-          {Wicker.Turno, gracia: Application.fetch_env!(:wicker, :gracia_ms)},
+          {Wicker.Turno,
+           gracia: Application.fetch_env!(:wicker, :gracia_ms),
+           paciencia: Application.fetch_env!(:wicker, :paciencia_ms)},
           {Wicker.Cuota, registro: registro},
           {Finch, name: Wicker.Finch},
           {Task.Supervisor, name: Wicker.Tareas}

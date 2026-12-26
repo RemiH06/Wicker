@@ -12,7 +12,8 @@ defmodule Wicker.ProxyTest do
     on_exit(fn -> File.rm(registro) end)
 
     {:ok,
-     turno: start_supervised!({Turno, name: context.test}),
+     turno:
+       start_supervised!({Turno, name: context.test, paciencia: context[:paciencia] || 60_000}),
      cuota: start_supervised!({Wicker.Cuota, name: :"#{context.test} cuota"}),
      registro: registro}
   end
@@ -27,9 +28,9 @@ defmodule Wicker.ProxyTest do
   defp falso(opts \\ []),
     do: escuchar({Wicker.LlamaFalso, Keyword.put_new(opts, :avisar, self())})
 
-  # `tope`, `modelos` y `espera_max` en `extra` van a las restricciones del nivel de la entrada.
+  # `tope`, `modelos`, `espera_max` y `relevo` en `extra` van a las restricciones del nivel de la entrada.
   defp wicker(ctx, llama, nivel, extra \\ []) do
-    {restricciones, extra} = Keyword.split(extra, [:tope, :modelos, :espera_max])
+    {restricciones, extra} = Keyword.split(extra, [:tope, :modelos, :espera_max, :relevo])
 
     escuchar(
       {Wicker.Router,
@@ -475,6 +476,77 @@ defmodule Wicker.ProxyTest do
 
     assert pedir(baja(ctx, falso(horno: fn -> {"media", ["qwen"]} end)), "media", stream: false).status ==
              200
+  end
+
+  # Lo de producción: en `alta`, si ya está cargado Qwen (con o sin su proyector de imágenes),
+  # atiende él lo que pide `principal`.
+  @relevo [{"alta", "principal", "qwen"}, {"alta", "principal", "vision"}]
+
+  test "RF-05: con el relevo cargado, un bajo lo usa en vez de recibir 503", ctx do
+    url = baja(ctx, falso(horno: fn -> {"alta", ["qwen"]} end), relevo: @relevo, tope: 50)
+
+    assert pedir(url, "hola", stream: false).status == 200
+    # Pide lo que ya está cargado, así que no saca a nadie; lo demás de la petición no cambia.
+    assert_received {:llama, :cuerpo, "hola", %{"model" => "qwen", "max_tokens" => 50}}
+    assert [%{"modelo" => "principal", "relevo" => "qwen"}] = lineas(ctx.registro, 1)
+  end
+
+  test "RF-05: el relevo solo vale en su marcha y con ese modelo cargado", ctx do
+    casos = [
+      # En `media` se va a descargar Bonsai para un juego: usarlo lo retrasaría.
+      {"media", ["bonsai"], 503},
+      # Ahí `vision` atendería, pero solo es relevo en `alta`.
+      {"media", ["vision"], 503},
+      {"alta", ["abliterado"], 503},
+      {"ninguna", ["qwen"], 503},
+      {"alta", ["bonsai"], 200},
+      {"alta", [], 200},
+      {"alta", ["whisper", "vision"], 200}
+    ]
+
+    for {marcha, cargados, esperado} <- casos do
+      url = baja(ctx, falso(horno: fn -> {marcha, cargados} end), relevo: @relevo)
+
+      assert {marcha, cargados, pedir(url, "x", stream: false).status} ==
+               {marcha, cargados, esperado}
+    end
+
+    # Sin relevo pide `principal`, como siempre.
+    assert_received {:llama, :cuerpo, "x", %{"model" => "principal"}}
+    assert_received {:llama, :cuerpo, "x", %{"model" => "principal"}}
+    assert_received {:llama, :cuerpo, "x", %{"model" => "vision"}}
+    refute_received {:llama, :cuerpo, "x", _}
+  end
+
+  test "RF-05: el relevo se decide con lo cargado al tomar el turno", ctx do
+    {:ok, horno} = Agent.start_link(fn -> {"alta", ["bonsai"]} end)
+    url = baja(ctx, falso(horno: fn -> Agent.get(horno, & &1) end), relevo: @relevo)
+    :ok = Turno.pedir(ctx.turno, :alto)
+    t = Task.async(fn -> pedir(url, "tarde", stream: false) end)
+    espera_fila(ctx.turno, 1)
+    Agent.update(horno, fn _ -> {"alta", ["qwen"]} end)
+    :ok = Turno.soltar(ctx.turno)
+
+    assert Task.await(t).status == 200
+    assert_received {:llama, :cuerpo, "tarde", %{"model" => "qwen"}}
+  end
+
+  @tag paciencia: 50
+  test "una tanda continua de nivel medio con otro modelo no deja fuera a un bajo", ctx do
+    llama = falso(fichas: 1, retardo: 60, horno: fn -> {"alta", ["qwen"]} end)
+    medio = wicker(ctx, llama, :medio)
+    bajo = baja(ctx, llama, relevo: @relevo, espera_max: 600)
+
+    # Como un trabajo por lotes: la siguiente petición sale en cuanto termina la anterior.
+    tanda =
+      Task.async(fn ->
+        for _ <- 1..15, do: pedir(medio, "tanda", extra: %{model: "qwen"}).status
+      end)
+
+    assert_receive {:llama, :inicio, "tanda", _}, 1000
+    assert pedir(bajo, "externo", stream: false).status == 200
+    assert Task.yield(tanda, 0) == nil, "la tanda ya había terminado: la prueba no dice nada"
+    assert Enum.uniq(Task.await(tanda)) == [200]
   end
 
   test "RF-05: polymath sigue su pin de la marcha, como principal", ctx do

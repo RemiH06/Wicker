@@ -22,6 +22,9 @@ config :wicker,
   ],
   # Ventana de gracia del turno (ver Wicker.Turno). 0 la apaga.
   gracia_ms: String.to_integer(System.get_env("WICKER_GRACIA_MS", "300")),
+  # Cuánto espera un bajo antes de que un nivel medio sin pausas le ceda un turno (ver Wicker.Turno).
+  # Más un turno medio (~53 s) debe caber en WICKER_ESPERA_BAJO_S.
+  paciencia_ms: String.to_integer(System.get_env("WICKER_PACIENCIA_S", "20")) * 1000,
   # Tope de fichas de salida por nivel (RF-03). 1024 fichas son ~30 s de Qwen en `media`.
   topes: [bajo: String.to_integer(System.get_env("WICKER_TOPE_BAJO", "1024"))],
   # Lista blanca de la entrada baja, separada por comas (RF-05). `principal` sigue a la marcha
@@ -33,6 +36,20 @@ config :wicker,
   modelos: [
     bajo:
       String.split(System.get_env("WICKER_MODELOS_BAJO", "principal,polymath"), ",", trim: true)
+  ],
+  # Relevos de la entrada baja, `marcha:modelo=relevo` separados por comas: con el relevo cargado en
+  # esa marcha, atiende él en vez de dar 503. `vision` es el mismo Qwen con su proyector de imágenes.
+  # Solo en `alta`, donde sobra VRAM: en `media` el vigilante va a descargar Bonsai (usarlo lo
+  # retrasaría) y `vision` ocupa más que Qwen.
+  relevos: [
+    bajo:
+      for r <-
+            "WICKER_RELEVO_BAJO"
+            |> System.get_env("alta:principal=qwen,alta:principal=vision")
+            |> String.split(",", trim: true) do
+        [marcha, modelo, relevo] = String.split(r, [":", "="])
+        {marcha, modelo, relevo}
+      end
   ],
   # Lo más que espera un bajo en la fila antes del 503 (RF-04).
   esperas_ms: [bajo: String.to_integer(System.get_env("WICKER_ESPERA_BAJO_S", "120")) * 1000],

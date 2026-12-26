@@ -4,9 +4,15 @@ defmodule Wicker.TurnoTest do
   import Wicker.Prueba
   alias Wicker.Turno
 
-  # Sin gracia salvo que la prueba la pida con `@tag gracia: ms`.
+  # Sin gracia y con una paciencia que no se acaba, salvo `@tag gracia: ms` o `@tag paciencia: ms`.
   setup context do
-    {:ok, t: start_supervised!({Turno, name: context.test, gracia: context[:gracia] || 0})}
+    opts = [
+      name: context.test,
+      gracia: context[:gracia] || 0,
+      paciencia: context[:paciencia] || 60_000
+    ]
+
+    {:ok, t: start_supervised!({Turno, opts})}
   end
 
   # Un cliente que pide el turno, avisa cuando entra y lo suelta cuando se le dice.
@@ -213,6 +219,83 @@ defmodule Wicker.TurnoTest do
 
     refute_receive {:entra, :bajo}, 120
     send(otro, :suelta)
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100, paciencia: 40
+  test "paciencia: una tanda de medio cede a un bajo que ya esperó, uno por turno", %{t: t} do
+    medio1 = cliente(t, :medio, :medio1)
+    assert_receive {:entra, :medio1}
+    bajo1 = cliente(t, :bajo, :bajo1)
+    espera_fila(t, 1)
+    bajo2 = cliente(t, :bajo, :bajo2)
+    espera_fila(t, 2)
+    medio2 = cliente(t, :medio, :medio2)
+    espera_fila(t, 3)
+    Process.sleep(60)
+
+    # Entra el bajo más viejo, sin esperar la ventana de gracia.
+    send(medio1, :suelta)
+    assert_receive {:entra, :bajo1}, 50
+    # Tras un bajo le toca al medio, aunque el otro bajo también haya esperado.
+    send(bajo1, :suelta)
+    assert_receive {:entra, :medio2}, 50
+    send(medio2, :suelta)
+    assert_receive {:entra, :bajo2}, 50
+    send(bajo2, :suelta)
+  end
+
+  @tag gracia: 100, paciencia: 40
+  test "paciencia: también si la tanda muere, pero nunca antes que un alto", %{t: t} do
+    medio = cliente(t, :medio, :medio)
+    assert_receive {:entra, :medio}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+    alto = cliente(t, :alto, :alto)
+    espera_fila(t, 2)
+    otro = cliente(t, :medio, :otro)
+    espera_fila(t, 3)
+    Process.sleep(60)
+
+    send(medio, :suelta)
+    assert_receive {:entra, :alto}
+    # Al soltar un alto sigue la prioridad de siempre: el medio va antes que el bajo.
+    send(alto, :suelta)
+    assert_receive {:entra, :otro}, 500
+    Process.exit(otro, :kill)
+    assert_receive {:entra, :bajo}, 50
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100
+  test "paciencia: un bajo recién llegado no adelanta a un medio", %{t: t} do
+    medio1 = cliente(t, :medio, :medio1)
+    assert_receive {:entra, :medio1}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    send(medio1, :suelta)
+    refute_receive {:entra, :bajo}, 40
+    medio2 = cliente(t, :medio, :medio2)
+    assert_receive {:entra, :medio2}, 50
+    send(medio2, :suelta)
+    assert_receive {:entra, :bajo}, 500
+    send(bajo, :suelta)
+  end
+
+  @tag gracia: 100, paciencia: 0
+  test "paciencia: una tanda de alto no cede", %{t: t} do
+    alto1 = cliente(t, :alto, :alto1)
+    assert_receive {:entra, :alto1}
+    bajo = cliente(t, :bajo, :bajo)
+    espera_fila(t, 1)
+
+    send(alto1, :suelta)
+    refute_receive {:entra, :bajo}, 40
+    alto2 = cliente(t, :alto, :alto2)
+    assert_receive {:entra, :alto2}, 50
+    send(alto2, :suelta)
     assert_receive {:entra, :bajo}, 500
     send(bajo, :suelta)
   end

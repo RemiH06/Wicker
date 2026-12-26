@@ -376,6 +376,19 @@ defmodule Wicker.FloppyTest do
     assert r.status == 503 and reintento(r) == "30"
     refute_received {:llama, :inicio, _, _}
     assert [_, %{"rechazo" => "ocupado"}] = lineas(ctx.registro, 2)
+
+    # Salvo que ese modelo sea el relevo de la marcha.
+    relevo = [{"alta", "principal", "qwen"}]
+
+    r =
+      preguntar(
+        wicker(ctx, [floppy: %{nivel: :bajo}, bajo: %{relevo: relevo}] ++ ocupada),
+        @pregunta
+      )
+
+    assert r.status == 200 and texto(r) =~ @cita
+    assert_received {:llama, :cuerpo, _, %{"model" => "qwen"}}
+    assert %{"modelo" => "principal", "relevo" => "qwen"} = List.last(lineas(ctx.registro, 3))
   end
 
   test "RNF-07: el registro lleva el floppy y los conteos, nunca texto", ctx do

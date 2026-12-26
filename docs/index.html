@@ -122,7 +122,7 @@ td:first-child { white-space: nowrap; }
 .flujo > li::before { content: ""; position: absolute; left: 6px; top: 6px; width: 20px; height: 12px; border-radius: 6px;
   background: var(--acento); box-shadow: 0 0 0 3px var(--bg); }
 .flujo > li > strong { font: 600 1.05rem var(--serif); color: var(--texto); }
-.flujo .ramas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px; }
+.flujo .ramas { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 10px; }
 .flujo .rama { background: var(--hoja); border: 1px solid var(--borde); border-radius: 6px; padding: 14px; font-size: .92rem; color: var(--tenue); }
 .flujo .rama b { display: block; color: var(--acento); font: 500 .95rem var(--mono); margin-bottom: 4px; }
 .etiqueta { display: inline-block; font: .78rem var(--mono); color: var(--acento2); border: 1px solid var(--borde2); border-radius: 3px; padding: 0 6px; margin-left: 6px; vertical-align: 2px; }
@@ -423,7 +423,7 @@ footer p + p { margin-top: 6px; }
         <article class="tarjeta">
           <span class="orden">alto · medio · bajo</span>
           <h3>Reparte turnos</h3>
-          <p>llama-server atiende una respuesta a la vez, así que Wicker no reparte velocidad: reparte turnos. Al liberarse la GPU entra el nivel más alto y, dentro del nivel, el más viejo. Lo que ya corre no se interrumpe.</p>
+          <p>llama-server atiende una respuesta a la vez, así que Wicker no reparte velocidad: reparte turnos. Al liberarse la GPU entra el nivel más alto y, dentro del nivel, el más viejo. Un trabajo por lotes en nivel medio le cede un turno al bajo que ya esperó 20 s. Lo que ya corre no se interrumpe.</p>
         </article>
         <article class="tarjeta">
           <span class="orden">Bearer + SHA-256</span>
@@ -436,7 +436,7 @@ footer p + p { margin-top: 6px; }
           <p>Por cada petición: cliente, nivel, modelo, tiempos, fichas y motivo de rechazo. El contenido de los mensajes nunca se escribe.</p>
         </article>
       </div>
-      <p class="nota">Los clientes de nivel bajo nunca sacan un modelo cargado de la GPU: solo entran con la GPU vacía o con el modelo que piden ya cargado, y solo piden modelos de su lista. El dueño de la máquina no paga recargas por el tráfico de otros.</p>
+      <p class="nota">Los clientes de nivel bajo nunca sacan un modelo cargado de la GPU: solo entran con la GPU vacía, con el modelo que piden ya cargado o con uno que puede relevarlo, y solo piden modelos de su lista. El dueño de la máquina no paga recargas por el tráfico de otros.</p>
     </section>
 
     <section id="instalar" class="revela">
@@ -492,6 +492,7 @@ footer p + p { margin-top: 6px; }
           <div class="ramas">
             <div class="rama"><b>prioridad</b>Al soltarse el turno entra el nivel más alto y, dentro del nivel, el más viejo.</div>
             <div class="rama"><b>gracia</b>Tras un turno alto, el turno se guarda 300 ms para que una conversación de varios pasos no pierda su lugar frente a un bajo.</div>
+            <div class="rama"><b>paciencia</b>Al soltarse un turno medio, si el bajo más viejo ya esperó 20 s, entra él antes que el siguiente medio.</div>
             <div class="rama"><b>un turno</b>Una respuesta a la vez, igual que llama-server con <code>-np 1</code>.</div>
           </div></li>
         <li><strong>llama-swap</strong> <span class="etiqueta">streaming</span><p class="tenue">La petición se reenvía tal cual, con la llave de llama-swap que el cliente nunca ve.</p></li>
@@ -523,8 +524,10 @@ footer p + p { margin-top: 6px; }
           <tr><td><code>WICKER_DOLL</code></td><td>URL del servicio de Doll (<code>doll servir</code>) para los clientes con floppy. Sin ella reciben 503. No pide llave: va en loopback o en una red interna.</td></tr>
           <tr><td><code>WICKER_REGISTRO</code></td><td>Ruta del registro de uso. Por defecto <code>log/uso.jsonl</code>.</td></tr>
           <tr><td><code>WICKER_GRACIA_MS</code></td><td>Cuánto se guarda el turno tras un turno alto. Por defecto <span class="cifra">300</span>; <code>0</code> la apaga.</td></tr>
+          <tr><td><code>WICKER_PACIENCIA_S</code></td><td>Cuánto espera un bajo antes de que un nivel medio sin pausas le ceda un turno. Por defecto <span class="cifra">20</span>. Sumado a un turno medio, debe caber en <code>WICKER_ESPERA_BAJO_S</code>.</td></tr>
           <tr><td><code>WICKER_TOPE_BAJO</code></td><td>Tope de fichas de salida por respuesta del nivel bajo. Por defecto <span class="cifra">1024</span>.</td></tr>
           <tr><td><code>WICKER_MODELOS_BAJO</code></td><td>Modelos que puede pedir el nivel bajo, separados por comas. Por defecto <code>principal,polymath</code>.</td></tr>
+          <tr><td><code>WICKER_RELEVO_BAJO</code></td><td>Modelos que atienden al nivel bajo si ya están cargados en lugar del que pidió: <code>marcha:modelo=relevo</code>, separados por comas. Por defecto, <code>qwen</code> y <code>vision</code> por <code>principal</code> en <code>alta</code>. Vacío los apaga.</td></tr>
           <tr><td><code>WICKER_ESPERA_BAJO_S</code></td><td>Lo más que espera un bajo en la fila antes de un 503. Por defecto <span class="cifra">120</span>. Detrás de Cloudflare, menos de <span class="cifra">90</span>, para que la fila llena llegue como 503 y no <a href="#usar">dentro de un 200</a>.</td></tr>
           <tr><td><code>WICKER_ADMIN_LLAVE</code></td><td>Secreto del puerto de <a href="#administrar">administración</a>, de 32 caracteres o más. Sin él, ese puerto no se abre.</td></tr>
           <tr><td><code>WICKER_ENTREGA_EQUIPO</code><br><code>WICKER_ENTREGA_AUD</code><br><code>WICKER_ENTREGA_API</code></td><td>Abren la <a href="#entrega">página de entrega</a>: el dominio del equipo de Cloudflare Access, el AUD de la app de Access que la protege y la base de la API que se le da al cliente. Van las tres o ninguna, y piden <code>WICKER_CLIENTES</code>.</td></tr>
