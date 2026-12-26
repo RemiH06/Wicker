@@ -82,11 +82,12 @@ Wicker se configura con variables de entorno.
 - `WICKER_GRACIA_MS` cuánto se guarda el turno para un nivel alto que acaba de terminar (por defecto 300; 0 la apaga).
 - `WICKER_TOPE_BAJO` tope de fichas de salida por respuesta del nivel bajo (por defecto 1024).
 - `WICKER_MODELOS_BAJO` modelos que puede pedir el nivel bajo, separados por comas (por defecto `principal,polymath`).
-- `WICKER_ESPERA_BAJO_S` lo más que espera un bajo en la fila antes de un 503 (por defecto 120).
+- `WICKER_ESPERA_BAJO_S` lo más que espera un bajo en la fila antes de un 503 (por defecto 120). Detrás de Cloudflare, menos de 90: ver el latido en Funcionalidades.
 
 ## Funcionalidades
 
 - `POST /v1/chat/completions` (con y sin streaming) y `GET /v1/models`, reenviados tal cual a llama-swap. Wicker suma alrededor de 1 ms a la primera ficha.
+- Latido detrás de Cloudflare, que corta con 524 si pasan 125 s sin recibir nada: tras 90 s de silencio (fila, carga del modelo, una respuesta larga), Wicker manda un comentario SSE (`: esperando`) o, sin streaming, una línea vacía antes del JSON. Los clientes ignoran los dos. El primer latido ya salió con 200, así que una falla posterior llega en el cuerpo, como `{"error": {"message": ..., "type": "wicker", "code": 503}}`. Solo pasa con lo que trae `cf-ray`; un cliente directo recibe los códigos de siempre.
 - Un turno a la vez con prioridad por nivel (`alto`, `medio`, `bajo`): al liberarse la GPU entra el nivel más alto y, dentro del nivel, el más viejo. Lo que ya corre no se interrumpe.
 - Ventana de gracia: tras un turno alto, el turno se guarda unos milisegundos para que una conversación de varios pasos no pierda su lugar frente a un bajo.
 - Llaves por cliente con hash. El nivel de una petición es el menor entre el de su llave y el de su puerto de entrada: el puerto es un techo, así que una llave alta filtrada no sirve como alta por la entrada pública.

@@ -51,7 +51,8 @@ defmodule Wicker.Floppy do
         Proxy.error(conn, 400, "la pregunta es demasiado larga")
 
       true ->
-        Proxy.en_tarea(conn, o, &atender(&1, consulta, peticion["stream"] == true, o))
+        sse = peticion["stream"] == true
+        Proxy.en_tarea(conn, o, sse, &atender(&1, consulta, sse, o))
     end
   end
 
@@ -229,8 +230,8 @@ defmodule Wicker.Floppy do
       comun = Map.put(comun, :object, "chat.completion.chunk")
       uno = %{choices: [%{index: 0, delta: mensaje, finish_reason: nil}]}
       fin = %{choices: [%{index: 0, delta: %{}, finish_reason: "stop"}], usage: uso}
-      eventos = for e <- [uno, fin], do: ["data: ", JSON.encode!(Map.merge(comun, e)), "\n\n"]
-      {"text/event-stream", [eventos, "data: [DONE]\n\n"]}
+      eventos = for e <- [uno, fin], do: "data: #{JSON.encode!(Map.merge(comun, e))}\n\n"
+      {"text/event-stream", Enum.join(eventos) <> "data: [DONE]\n\n"}
     else
       opcion = %{index: 0, message: mensaje, finish_reason: "stop"}
       cuerpo = Map.merge(comun, %{object: "chat.completion", choices: [opcion], usage: uso})

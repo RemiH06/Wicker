@@ -46,9 +46,8 @@ services:
       - "127.0.0.1:8067:8067"
     env_file: ${HOME}/.config/wicker.env
     environment:
-      # Cloudflare corta con 524 si el origen no manda el primer byte en 100 s, y Wicker no manda
-      # cabeceras hasta tener turno. Con 120 s de fila, el cliente se iría y la petición correría
-      # igual al tocarle (ver el shortcut de Proxy.turno/1). 80 s deja margen para el prefill.
+      # Menos que los 90 s del primer latido (`latido` en Wicker.Router): así la fila llena llega
+      # por Cloudflare como un 503 de verdad, con Retry-After, y no como un error dentro de un 200.
       WICKER_ESPERA_BAJO_S: "80"
     # `wicker-linneo`: interna y solo con la API de LinNeo (35.LinNeo/ops/compose.prod.yml), para
     # que los servicios de externos en `wicker` no alcancen la API ni choquen con su alias `api`.

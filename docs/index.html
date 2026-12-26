@@ -478,6 +478,7 @@ footer p + p { margin-top: 6px; }
         </tbody>
       </table></div>
       <p>Un cliente bien portado manda una petición a la vez, con timeouts largos: la respuesta empieza cuando le toca el turno, no cuando llega. Cancelar del lado del cliente no libera la GPU; Wicker suelta el turno cuando llama-swap termina.</p>
+      <p>Cloudflare corta con 524 si pasan <span class="cifra">125 s</span> sin recibir nada. Por eso, a lo que entra por ahí, Wicker le manda un latido tras <span class="cifra">90 s</span> de silencio: un comentario SSE (<code>: esperando</code>) o, sin streaming, una línea vacía antes del JSON. Los clientes de OpenAI los ignoran. El latido ya salió con 200, así que una falla posterior llega en el cuerpo: revisa si trae <code>error</code>, con su <code>code</code>, antes de leer <code>choices</code>.</p>
     </section>
 
     <section id="como-funciona" class="revela">
@@ -524,7 +525,7 @@ footer p + p { margin-top: 6px; }
           <tr><td><code>WICKER_GRACIA_MS</code></td><td>Cuánto se guarda el turno tras un turno alto. Por defecto <span class="cifra">300</span>; <code>0</code> la apaga.</td></tr>
           <tr><td><code>WICKER_TOPE_BAJO</code></td><td>Tope de fichas de salida por respuesta del nivel bajo. Por defecto <span class="cifra">1024</span>.</td></tr>
           <tr><td><code>WICKER_MODELOS_BAJO</code></td><td>Modelos que puede pedir el nivel bajo, separados por comas. Por defecto <code>principal,polymath</code>.</td></tr>
-          <tr><td><code>WICKER_ESPERA_BAJO_S</code></td><td>Lo más que espera un bajo en la fila antes de un 503. Por defecto <span class="cifra">120</span>. Detrás de Cloudflare conviene bajarla: corta con 524 si no llega el primer byte en 100 s.</td></tr>
+          <tr><td><code>WICKER_ESPERA_BAJO_S</code></td><td>Lo más que espera un bajo en la fila antes de un 503. Por defecto <span class="cifra">120</span>. Detrás de Cloudflare, menos de <span class="cifra">90</span>, para que la fila llena llegue como 503 y no <a href="#usar">dentro de un 200</a>.</td></tr>
           <tr><td><code>WICKER_ADMIN_LLAVE</code></td><td>Secreto del puerto de <a href="#administrar">administración</a>, de 32 caracteres o más. Sin él, ese puerto no se abre.</td></tr>
           <tr><td><code>WICKER_ENTREGA_EQUIPO</code><br><code>WICKER_ENTREGA_AUD</code><br><code>WICKER_ENTREGA_API</code></td><td>Abren la <a href="#entrega">página de entrega</a>: el dominio del equipo de Cloudflare Access, el AUD de la app de Access que la protege y la base de la API que se le da al cliente. Van las tres o ninguna, y piden <code>WICKER_CLIENTES</code>.</td></tr>
           <tr><td><code>WICKER_TELEGRAM_TOKEN</code></td><td>Token del bot de <a href="#telegram">Telegram</a>. Con él pide <code>WICKER_TELEGRAM_LLAVE</code> y <code>WICKER_TELEGRAM_PERMITIDOS</code>.</td></tr>

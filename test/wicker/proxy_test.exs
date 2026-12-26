@@ -239,6 +239,159 @@ defmodule Wicker.ProxyTest do
     assert pedir(wicker(ctx, vacio, :medio), "nada", stream: false).status == 500
   end
 
+  # Lo que hace falta para no pasar el límite de Cloudflare hasta el primer byte.
+  describe "latido detrás de Cloudflare" do
+    @comentario ": esperando\n\n"
+
+    defp por_cloudflare(url, etiqueta, opts \\ []),
+      do: pedir(url, etiqueta, [cabeceras: [{"cf-ray", "prueba"}]] ++ opts)
+
+    # Con el turno ocupado durante varios latidos.
+    defp tras_la_fila(ctx, pedir) do
+      :ok = Turno.pedir(ctx.turno, :alto)
+      t = Task.async(pedir)
+      espera_fila(ctx.turno, 1)
+      Process.sleep(150)
+      :ok = Turno.soltar(ctx.turno)
+      Task.await(t)
+    end
+
+    test "con streaming, comentarios mientras espera y luego los eventos idénticos", ctx do
+      llama = falso()
+      url = wicker(ctx, llama, :alto, latido: 30)
+      r = tras_la_fila(ctx, fn -> por_cloudflare(url, "hola") end)
+
+      assert r.status == 200
+      assert {_, "text/event-stream" <> _} = List.keyfind(r.cabeceras, "content-type", 0)
+      assert [{ms, @comentario}, {_, @comentario} | _] = r.pedazos
+      assert ms < 150
+      assert String.replace(texto(r), @comentario, "") == texto(pedir(llama, "hola"))
+      assert [%{"estado" => 200, "fichas_salida" => 3}] = lineas(ctx.registro, 1)
+    end
+
+    test "sin streaming, líneas vacías antes del JSON de siempre", ctx do
+      llama = falso()
+      url = wicker(ctx, llama, :alto, latido: 30)
+      r = tras_la_fila(ctx, fn -> por_cloudflare(url, "hola", stream: false) end)
+
+      assert r.status == 200
+      assert {_, "application/json" <> _} = List.keyfind(r.cabeceras, "content-type", 0)
+      assert "\n\n" <> _ = texto(r)
+      assert String.trim_leading(texto(r)) == texto(pedir(llama, "hola", stream: false))
+    end
+
+    test "un cliente directo no recibe latidos y conserva el código real", ctx do
+      url = wicker(ctx, falso(error: @descargado), :alto, latido: 30)
+      r = tras_la_fila(ctx, fn -> pedir(url, "hola") end)
+      assert r.status == 503 and reintento(r) == "60"
+    end
+
+    test "un rechazo antes del primer latido conserva su código y su Retry-After", ctx do
+      url = wicker(ctx, falso(), :bajo, latido: 2000, modelos: ["principal"], espera_max: 50)
+      :ok = Turno.pedir(ctx.turno, :alto)
+      r = por_cloudflare(url, "hola")
+      assert r.status == 503 and reintento(r) == "30"
+    end
+
+    test "después de un latido, el error va en el cuerpo con su código", ctx do
+      casos = [
+        {falso(error: @descargado), 503},
+        {falso(error: {400, "no cabe"}), 400},
+        {"http://127.0.0.1:1", 502}
+      ]
+
+      for {llama, codigo} <- casos, stream <- [true, false] do
+        url = wicker(ctx, llama, :alto, latido: 30)
+        r = tras_la_fila(ctx, fn -> por_cloudflare(url, "hola", stream: stream) end)
+        assert r.status == 200
+
+        json =
+          if stream do
+            assert "data: " <> json = String.replace(texto(r), @comentario, "")
+            assert String.ends_with?(json, "\n\n")
+            json
+          else
+            texto(r)
+          end
+
+        assert %{"error" => %{"code" => ^codigo, "message" => _}} = JSON.decode!(json)
+      end
+
+      # En el registro queda lo que pasó, no el 200 que ya se había mandado.
+      estados = for l <- lineas(ctx.registro, 6), do: l["estado"]
+      assert Enum.sort(estados) == [400, 400, 503, 503, "error", "error"]
+      assert Turno.pedir(ctx.turno, :alto, 500) == :ok
+    end
+
+    test "en una pausa a media respuesta también hay latidos, entre eventos", ctx do
+      llama = falso(fichas: 3, retardo: 120)
+      r = por_cloudflare(wicker(ctx, llama, :alto, latido: 40), "hola")
+
+      assert texto(r) =~ ~r/data: .*\n\n: esperando\n\n/
+      assert String.replace(texto(r), @comentario, "") == texto(pedir(llama, "hola"))
+    end
+
+    test "nunca pasa más de un latido sin bytes, aunque las cabeceras lleguen a media espera",
+         ctx do
+      # Late a los 200; a los 350 llegan las cabeceras de llama-swap, y la primera ficha a los 950.
+      url = wicker(ctx, falso(fichas: 1, retardo: 600), :alto, latido: 200)
+      :ok = Turno.pedir(ctx.turno, :alto)
+      t = Task.async(fn -> por_cloudflare(url, "hola") end)
+      Process.sleep(350)
+      :ok = Turno.soltar(ctx.turno)
+
+      tiempos = [0 | Enum.map(Task.await(t).pedazos, &elem(&1, 0))]
+      huecos = Enum.zip_with(tl(tiempos), tiempos, &-/2)
+      assert Enum.max(huecos) < 300, "huecos de #{inspect(huecos)} ms"
+    end
+
+    test "un latido nunca cae dentro de un evento o de un JSON a medias", ctx do
+      a_medias =
+        escuchar(fn conn, _ ->
+          conn = Plug.Conn.send_chunked(conn, 200)
+          {:ok, conn} = Plug.Conn.chunk(conn, ~s(data: {"a":))
+          Process.sleep(120)
+          {:ok, conn} = Plug.Conn.chunk(conn, "1}\n\n")
+          conn
+        end)
+
+      url = wicker(ctx, a_medias, :alto, latido: 30)
+
+      for stream <- [true, false],
+          do: assert(texto(por_cloudflare(url, "x", stream: stream)) =~ ~s(data: {"a":1}\n\n))
+    end
+
+    test "si el cliente se va entre latidos, el turno espera a que llama-swap termine", ctx do
+      url = wicker(ctx, falso(fichas: 5, retardo: 60), :alto, latido: 20)
+      :ok = Turno.pedir(ctx.turno, :alto)
+
+      {:ok, s} =
+        :gen_tcp.connect(~c"127.0.0.1", URI.parse(url).port, [:binary, active: false])
+
+      c = cuerpo("uno", true)
+
+      :ok =
+        :gen_tcp.send(s, [
+          "POST /v1/chat/completions HTTP/1.1\r\nhost: wicker\r\ncf-ray: prueba\r\n",
+          "content-type: application/json\r\ncontent-length: #{byte_size(c)}\r\n\r\n",
+          c
+        ])
+
+      {:ok, _} = :gen_tcp.recv(s, 0, 2000)
+      :ok = :gen_tcp.close(s)
+      Process.sleep(100)
+      :ok = Turno.soltar(ctx.turno)
+
+      assert_receive {:llama, :inicio, "uno", _}, 1000
+      dos = Task.async(fn -> pedir(url, "dos") end)
+      refute_receive {:llama, :inicio, "dos", _}, 100
+      assert_receive {:llama, :fin, "uno"}, 2000
+      assert Task.await(dos).status == 200
+
+      assert [true, false] == for(l <- lineas(ctx.registro, 2), do: l["cliente_cerrado"])
+    end
+  end
+
   test "una ruta que Wicker no atiende da 404 sin tocar llama-swap", ctx do
     url = wicker(ctx, falso(), :alto)
 

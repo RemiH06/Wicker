@@ -35,7 +35,9 @@ defmodule Wicker.Router do
           llave: nil,
           clientes: nil,
           niveles: %{},
-          doll: nil
+          doll: nil,
+          # Menos que los 125 s de Cloudflare y más que la espera en fila (ver `Wicker.Proxy`).
+          latido: 90_000
         },
         Map.new(opts)
       )

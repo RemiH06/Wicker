@@ -23,6 +23,13 @@ defmodule Wicker.Proxy do
   un juego), llama-swap contesta un 500 genérico: sale como 503, porque sí conviene reintentar.
   Los 503 y 429 llevan `Retry-After`.
 
+  Latido: Cloudflare corta con 524 si el origen pasa 125 s sin mandar nada, y entre la fila, la
+  carga del modelo y una respuesta larga sin streaming eso se rebasa. A lo que llega por Cloudflare
+  (trae `cf-ray`) se le manda algo que el cliente ignora tras `latido` ms de silencio: un comentario
+  con SSE, un salto de línea antes del JSON sin él. El primero fija el 200; un error posterior va en
+  el cuerpo, como `{"error": {"code": ...}}`. `latido` es mayor que `espera_max` para que la fila
+  llena siga dando su 503.
+
   Un cliente con floppy no pasa por aquí tal cual: lo atiende `Wicker.Floppy`, con la misma tarea
   aparte, el mismo turno y las mismas reglas de su nivel.
   """
@@ -87,65 +94,113 @@ defmodule Wicker.Proxy do
 
   defp despachar(conn, cuerpo, o) do
     cuerpo = acotar(cuerpo, o.tope)
+    {modelo, sse} = modelo_y_sse(cuerpo)
 
     peticion =
       Finch.build(:post, o.llama_swap <> "/v1/chat/completions", cabeceras(conn, o), cuerpo)
 
-    en_tarea(conn, o, &atender(&1, peticion, modelo(cuerpo), o))
+    en_tarea(conn, o, sse, &atender(&1, peticion, modelo, o))
   end
 
   @doc false
   # Corre `atender` en una tarea aparte con el pid de la conexión, y escribe al cliente lo que la
-  # tarea le mande: `{:wicker, :inicio | :pedazo | :fin | :rechazo, ...}`.
-  def en_tarea(conn, o, atender) do
+  # tarea le mande: `{:wicker, :inicio | :pedazo | :fin | :rechazo, ...}`. `sse` dice si el cliente
+  # pidió streaming.
+  def en_tarea(conn, o, sse, atender) do
     conexion = self()
     {:ok, tarea} = Task.Supervisor.start_child(o.tareas, fn -> atender.(conexion) end)
-    retransmitir(conn, tarea, Process.monitor(tarea))
+
+    retransmitir(conn, %{
+      tarea: tarea,
+      ref: Process.monitor(tarea),
+      sse: sse,
+      # Un cliente directo no tiene el límite de Cloudflare: conserva los códigos de siempre.
+      latido: if(get_req_header(conn, "cf-ray") == [], do: :infinity, else: o.latido),
+      # Si la tarea ya contestó, y si aquí cabe un latido sin partir un evento o un JSON.
+      contesto: false,
+      cabe: true
+    })
   end
 
   # Proceso de la conexión: escribe al cliente lo que le manda la tarea.
-  defp retransmitir(conn, tarea, ref) do
+  defp retransmitir(conn, m) do
+    ref = m.ref
+
     receive do
+      # Un latido ya mandó el 200: si coincide, falta solo el cuerpo. Se late otra vez porque puede
+      # tardar, y este mensaje reinició la cuenta sin mandar nada.
+      {:wicker, :inicio, 200, _} when conn.state == :chunked ->
+        latir(conn, %{m | contesto: true})
+
+      {:wicker, :inicio, status, _} when conn.state == :chunked ->
+        conn |> fallar(m, status, "llama-swap respondió #{status}") |> drenar(ref)
+
       {:wicker, :inicio, status, cabeceras} ->
-        conn |> copiar_cabeceras(cabeceras) |> send_chunked(status) |> retransmitir(tarea, ref)
+        conn
+        |> copiar_cabeceras(cabeceras)
+        |> send_chunked(status)
+        |> retransmitir(%{m | contesto: true, cabe: status == 200})
 
       {:wicker, :pedazo, datos} ->
-        case chunk(conn, datos) do
-          {:ok, conn} ->
-            retransmitir(conn, tarea, ref)
-
-          {:error, _} ->
-            send(tarea, {:wicker, :cerrado})
-            drenar(conn, ref)
-        end
+        escribir(conn, %{m | cabe: m.sse and String.ends_with?(datos, "\n\n")}, datos)
 
       {:wicker, :fin} ->
         Process.demonitor(ref, [:flush])
-        if conn.state == :unset, do: error(conn, 502, "llama-swap no responde"), else: conn
+        if m.contesto, do: conn, else: fallar(conn, m, 502, "llama-swap no responde")
 
       {:wicker, :rechazo, status, mensaje, reintento} ->
         Process.demonitor(ref, [:flush])
-        conn = if reintento, do: put_resp_header(conn, "retry-after", "#{reintento}"), else: conn
-        error(conn, status, mensaje)
+        fallar(conn, m, status, mensaje, reintento)
 
       {:DOWN, ^ref, :process, _, _} ->
-        if conn.state == :unset, do: error(conn, 502, "falla interna de Wicker"), else: conn
+        if m.contesto, do: conn, else: fallar(conn, m, 502, "falla interna de Wicker")
+    after
+      if(m.cabe, do: m.latido, else: :infinity) -> latir(conn, m)
     end
   end
 
-  # El cliente ya no está: solo se espera a la tarea para no dejar mensajes sueltos
-  # en el buzón de la conexión.
+  # Un comentario de SSE o un espacio antes del JSON: el cliente los ignora y Cloudflare ve bytes.
+  defp latir(%{state: :unset} = conn, m) do
+    tipo = if m.sse, do: "text/event-stream", else: "application/json"
+    conn |> put_resp_content_type(tipo) |> send_chunked(200) |> latir(m)
+  end
+
+  defp latir(conn, m), do: escribir(conn, m, if(m.sse, do: ": esperando\n\n", else: "\n"))
+
+  defp escribir(conn, m, datos) do
+    case chunk(conn, datos) do
+      {:ok, conn} ->
+        retransmitir(conn, m)
+
+      {:error, _} ->
+        send(m.tarea, {:wicker, :cerrado})
+        drenar(conn, m.ref)
+    end
+  end
+
+  defp fallar(conn, m, status, mensaje, reintento \\ nil)
+
+  defp fallar(%{state: :unset} = conn, _m, status, mensaje, reintento) do
+    conn = if reintento, do: put_resp_header(conn, "retry-after", "#{reintento}"), else: conn
+    error(conn, status, mensaje)
+  end
+
+  # Después de un latido el 200 ya salió: el código va en el cuerpo.
+  defp fallar(conn, m, status, mensaje, _reintento) do
+    json = JSON.encode!(%{error: %{message: mensaje, type: "wicker", code: status}})
+
+    case chunk(conn, if(m.sse, do: "data: #{json}\n\n", else: json)) do
+      {:ok, conn} -> conn
+      {:error, _} -> conn
+    end
+  end
+
+  # Ya no hay nada que mandar: solo se espera a la tarea para no dejar mensajes sueltos en el buzón
+  # de la conexión.
   defp drenar(conn, ref) do
     receive do
-      {:wicker, :pedazo, _} ->
-        drenar(conn, ref)
-
-      {:wicker, :fin} ->
-        Process.demonitor(ref, [:flush])
-        conn
-
-      {:DOWN, ^ref, :process, _, _} ->
-        conn
+      {:DOWN, ^ref, :process, _, _} -> conn
+      mensaje when elem(mensaje, 0) == :wicker -> drenar(conn, ref)
     end
   end
 
@@ -437,11 +492,9 @@ defmodule Wicker.Proxy do
   end
 
   # El modelo es una etiqueta del cliente: se recorta por si alguien mete texto ahí.
-  defp modelo(cuerpo) do
-    case JSON.decode(cuerpo) do
-      {:ok, %{"model" => m}} when is_binary(m) -> String.slice(m, 0, 100)
-      _ -> nil
-    end
+  defp modelo_y_sse(cuerpo) do
+    p = with {:ok, %{} = p} <- JSON.decode(cuerpo), do: p, else: (_ -> %{})
+    {if(is_binary(p["model"]), do: String.slice(p["model"], 0, 100)), p["stream"] == true}
   end
 
   defp cabeceras(conn, o) do

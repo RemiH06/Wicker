@@ -25,7 +25,7 @@ defmodule Wicker.FloppyTest do
 
   # Un Wicker con dos clientes: el de llave «floppy», atado a `recetas`, y uno libre. Opciones:
   # `:floppy`, campos del cliente atado; `:llama` y `:responder`, para los falsos; `:doll`, otra
-  # URL; `:bajo`, restricciones del nivel bajo.
+  # URL; `:bajo`, restricciones del nivel bajo; `:latido`, en ms.
   defp wicker(ctx, opts \\ []) do
     llama = [avisar: self(), salida: fn _ -> salida([@cita], "A 180.") end]
     doll = [avisar: self(), floppies: @floppies, responder: opts[:responder] || fn _ -> nil end]
@@ -44,6 +44,7 @@ defmodule Wicker.FloppyTest do
        turno: ctx.turno,
        cuota: ctx.cuota,
        registro: ctx.registro,
+       latido: opts[:latido] || 90_000,
        clientes: clientes_en_archivo(clientes),
        niveles: %{bajo: Map.merge(%{modelos: ["principal"]}, opts[:bajo] || %{})}}
     )
@@ -60,7 +61,13 @@ defmodule Wicker.FloppyTest do
   end
 
   defp pedir(url, metodo, ruta, llave, cuerpo \\ nil) do
-    cabeceras = [{"authorization", "Bearer " <> llave}, {"content-type", "application/json"}]
+    # Como si todo llegara por Cloudflare: sin `:latido` corto no cambia nada.
+    cabeceras = [
+      {"authorization", "Bearer " <> llave},
+      {"content-type", "application/json"},
+      {"cf-ray", "prueba"}
+    ]
+
     {:ok, r} = Finch.build(metodo, url <> ruta, cabeceras, cuerpo) |> Finch.request(Wicker.Finch)
     r
   end
@@ -208,6 +215,34 @@ defmodule Wicker.FloppyTest do
       assert c["delta"]["content"] =~ @cita and c["finish_reason"] == nil
       assert %{"choices" => [%{"delta" => d, "finish_reason" => "stop"}]} = JSON.decode!(dos)
       assert d == %{}
+    end
+
+    test "mientras espera detrás de Cloudflare hay latidos, y la respuesta es la misma", ctx do
+      url = wicker(ctx, latido: 30)
+
+      for stream <- [true, false] do
+        :ok = Turno.pedir(ctx.turno, :alto)
+        t = Task.async(fn -> preguntar(url, @pregunta, %{stream: stream}) end)
+        espera_fila(ctx.turno, 1)
+        Process.sleep(100)
+        :ok = Turno.soltar(ctx.turno)
+        r = Task.await(t)
+
+        assert r.status == 200
+
+        if stream do
+          assert ": esperando\n\n" <> resto = r.body
+
+          eventos =
+            resto |> String.replace(": esperando\n\n", "") |> String.split("\n\n", trim: true)
+
+          assert ["data: " <> uno, _, "data: [DONE]"] = eventos
+          assert uno =~ @cita
+        else
+          assert "\n" <> _ = r.body
+          assert texto(r) =~ @cita
+        end
+      end
     end
 
     test "sin resultados en la búsqueda, contesta sin tomar turno", ctx do
