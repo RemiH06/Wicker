@@ -170,6 +170,29 @@ defmodule Wicker.EntregaTest do
       assert {:error, _} = Entregas.crear(es, orden(%{"correo" => "otra@ejemplo.test"}))
     end
 
+    test "RF-10: el floppy de la orden llega a la llave, aunque Wicker reinicie antes", ctx do
+      ruta = temporal(".json")
+      es = entregas(ctx.cs, ruta: ruta)
+      assert {:ok, %{floppy: "docs"}} = Entregas.crear(es, orden(%{"floppy" => "docs"}))
+      stop_supervised!(es)
+
+      es = entregas(ctx.cs, ruta: ruta)
+      assert [%{floppy: "docs"}] = Entregas.listar(es)
+      assert {:ok, llave, _} = Entregas.entregar(es, "alguien@ejemplo.test")
+      assert %{nombre: "nuevo", floppy: "docs"} = Clientes.buscar(ctx.cs, llave)
+    end
+
+    test "un floppy mal escrito no se vuelve una llave de chat normal", %{cs: cs} do
+      es = entregas(cs)
+
+      for malo <- ["", "../boveda", ["docs"], 1],
+          do: assert({:error, _} = Entregas.crear(es, orden(%{"floppy" => malo})))
+
+      assert Entregas.listar(es) == []
+      # Sin floppy, o en null como lo manda un panel, sí es chat normal.
+      assert {:ok, %{floppy: nil}} = Entregas.crear(es, orden(%{"floppy" => nil}))
+    end
+
     test "caduca y se cancela", %{cs: cs} do
       reloj = :counters.new(1, [])
       es = entregas(cs, ahora: fn -> :counters.get(reloj, 1) end, caducidad_s: 100)
@@ -280,6 +303,42 @@ defmodule Wicker.EntregaTest do
       r = pedir(ctx, :post, con_sesion(ctx, [origen(ctx)]))
       assert r.body =~ ~r/id="llave" readonly value="[0-9a-f]{64}"/
       refute r.body =~ "settings.json"
+      refute r.body =~ "colección"
+    end
+
+    test "RF-10: con floppy dice qué contesta y no arma Qwen Code", ctx do
+      r =
+        admin(ctx, :post, "/entregas", %{
+          correo: "alguien@ejemplo.test",
+          nombre: "nuevo",
+          nivel: "bajo",
+          floppy: "docs",
+          access_id: "id.access",
+          access_secreto: "secreto-de-access"
+        })
+
+      assert r.status == 201 and r.body["entrega"]["floppy"] == "docs"
+      assert [%{"floppy" => "docs"}] = admin(ctx, :get, "/entregas").body["entregas"]
+
+      r = pedir(ctx, :post, con_sesion(ctx, [origen(ctx)]))
+      [_, llave] = Regex.run(~r/id="llave" readonly value="([0-9a-f]{64})"/, r.body)
+      assert %{nivel: :bajo, floppy: "docs"} = Clientes.buscar(ctx.cs, llave)
+
+      assert r.body =~ "<code>docs</code>" and r.body =~ "No encontrado"
+      # Una llave con floppy solo ve `principal`, aunque el nivel tenga más.
+      assert r.body =~ "<code>principal</code>" and not (r.body =~ "polymath")
+      refute r.body =~ "Qwen" or r.body =~ "settings.json"
+
+      # Sin estos dos encabezados la API no contesta desde fuera.
+      assert r.body =~ ~s(id="access-id" readonly value="id.access")
+      assert r.body =~ ~s(id="access-secreto" readonly value="secreto-de-access")
+    end
+
+    test "con floppy y sin token de Access no menciona encabezados", ctx do
+      {:ok, _} = Entregas.crear(ctx.es, orden(%{"floppy" => "docs"}))
+      r = pedir(ctx, :post, con_sesion(ctx, [origen(ctx)]))
+      assert r.body =~ "<code>docs</code>"
+      refute r.body =~ "CF-Access"
     end
 
     test "un correo ajeno no ve la orden de otro", ctx do

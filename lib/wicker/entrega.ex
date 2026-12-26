@@ -8,7 +8,9 @@ defmodule Wicker.Entrega do
     verla; si no, que pida otra. Un GET no consume nada: una recarga o una precarga del navegador
     no queman la entrega.
   - `POST /entrega`: crea el cliente y muestra la base de la API y la llave, una sola vez. Si la
-    orden trae token de Access, también `settings.json` y `.env` de Qwen Code listos.
+    orden trae token de Access, también `settings.json` y `.env` de Qwen Code listos. Una llave con
+    floppy dice qué contesta y, en vez de Qwen Code (que vive del `system`, el historial y las
+    herramientas que esa llave ignora), da los dos encabezados de Access sueltos.
 
   El POST exige `Origin` del mismo sitio. Todas las respuestas van con `no-store` y una CSP que
   solo permite el `<style>` de la página. Sin JavaScript.
@@ -16,7 +18,7 @@ defmodule Wicker.Entrega do
   use Plug.Router, copy_opts_to_assign: :entrega
   require Logger
 
-  alias Wicker.{Access, Entregas}
+  alias Wicker.{Access, Entregas, Floppy}
 
   plug :cabeceras
   plug :identificar
@@ -145,7 +147,9 @@ defmodule Wicker.Entrega do
   end
 
   defp datos(llave, orden, o) do
-    modelos = get_in(o.niveles, [orden["nivel"], :modelos]) || ["principal"]
+    floppy = orden["floppy"]
+    del_nivel = get_in(o.niveles, [orden["nivel"], :modelos]) || ["principal"]
+    modelos = if floppy, do: Floppy.modelos(), else: del_nivel
 
     base = """
     <p class="aviso">Esta página no se puede volver a abrir. Guarda la llave ahora en un lugar
@@ -158,7 +162,37 @@ defmodule Wicker.Entrega do
     <p>Modelos: #{Enum.map_join(modelos, ", ", &"<code>#{e(&1)}</code>")}.</p>
     """
 
-    if orden["access_id"], do: base <> qwen(llave, orden, modelos, o), else: base
+    con_access = orden["access_id"]
+
+    cond do
+      floppy && con_access -> base <> citas(floppy) <> encabezados(orden)
+      floppy -> base <> citas(floppy)
+      con_access -> base <> qwen(llave, orden, modelos, o)
+      true -> base
+    end
+  end
+
+  defp citas(floppy) do
+    """
+    <h2>Qué contesta esta llave</h2>
+    <p>Solo citas textuales de la colección <code>#{e(floppy)}</code>, con su ubicación, o
+    «No encontrado». No es un chat: cada pregunta se contesta sola, sin las anteriores, y se ignoran
+    las instrucciones de sistema y las herramientas.</p>
+    <p>Cada cita existe en la colección, pero eso no garantiza que conteste tu pregunta: léela
+    antes de darla por buena.</p>
+    """
+  end
+
+  defp encabezados(orden) do
+    """
+    <h2>Token de Access</h2>
+    <p>Además de la llave, esta API pide estos dos encabezados en cada petición. Guárdalos igual que
+    la llave.</p>
+    <label for="access-id"><code>CF-Access-Client-Id</code></label>
+    <input id="access-id" readonly value="#{e(orden["access_id"])}">
+    <label for="access-secreto"><code>CF-Access-Client-Secret</code></label>
+    <input id="access-secreto" readonly value="#{e(orden["access_secreto"])}">
+    """
   end
 
   defp qwen(llave, orden, modelos, o) do
@@ -193,7 +227,8 @@ defmodule Wicker.Entrega do
         "envKey" => "WICKER_API_KEY",
         "baseUrl" => o.api,
         "generationConfig" => %{
-          # Wicker espera hasta 80 s en fila antes de contestar (Cloudflare corta a los 100 s).
+          # Wicker contesta algo antes de 90 s, aunque sea el latido (`Wicker.Proxy`); luego, la
+          # respuesta puede tardar otro tanto.
           "timeout" => 120_000,
           "streamIdleTimeoutMs" => 90_000,
           "maxRetries" => 2,

@@ -4,9 +4,9 @@ defmodule Wicker.Entregas do
   La llave se genera en la primera visita de ese correo a la página de entrega (`Wicker.Entrega`),
   se muestra una vez y la orden se borra: la llave nunca está guardada en claro en ningún lado.
 
-  Una orden trae lo mismo que `Clientes.crear/2` (`nombre`, `nivel`, cuotas) más `correo` y, si el
-  cliente pasa por una app de Access con token de servicio, `access_id` y `access_secreto` para
-  armar sus archivos. Ese secreto vive en el archivo (600) solo hasta la entrega o la caducidad.
+  Una orden trae lo mismo que `Clientes.crear/2` (`nombre`, `nivel`, cuotas y `floppy`) más `correo`
+  y, si el cliente pasa por una app de Access con token de servicio, `access_id` y `access_secreto`
+  para dárselos. Ese secreto vive en el archivo (600) solo hasta la entrega o la caducidad.
 
   Caduca a las 72 h (`caducidad_s`). Un correo tiene a lo más una orden pendiente y un nombre
   también; el nombre se valida contra los clientes al crear la orden y otra vez al entregar.
@@ -18,7 +18,9 @@ defmodule Wicker.Entregas do
 
   alias Wicker.Clientes
 
-  @cliente ~w(nombre nivel por_minuto fichas_dia)
+  # Lo que pasa al cliente. Si aquí falta un campo de `Clientes`, la orden que lo traiga se rechaza:
+  # perder un `floppy` en silencio daría una llave de chat libre.
+  @cliente ~w(nombre nivel por_minuto fichas_dia floppy)
   @campos ~w(correo access_id access_secreto) ++ @cliente
   @correo ~r/\A[^@\s]+@[^@\s]+\.[^@\s]+\z/
   # Lo que Cloudflare da como id y secreto de un token de servicio: sin espacios ni comillas.
@@ -195,6 +197,7 @@ defmodule Wicker.Entregas do
       nivel: o["nivel"],
       por_minuto: o["por_minuto"],
       fichas_dia: o["fichas_dia"],
+      floppy: o["floppy"],
       con_access: Map.has_key?(o, "access_id"),
       caduca: o["creada"] + s.caducidad_s
     }

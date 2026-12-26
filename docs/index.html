@@ -556,7 +556,7 @@ footer p + p { margin-top: 6px; }
           <tr><td><code>POST /clientes</code></td><td>Crea un cliente con <code>nombre</code>, <code>nivel</code> y, si acaso, cuotas y <code>floppy</code>. Devuelve su llave: es la única vez que se ve.</td></tr>
           <tr><td><code>PATCH /clientes/:nombre</code></td><td>Cambia <code>nivel</code>, <code>por_minuto</code>, <code>fichas_dia</code> o <code>floppy</code>. <code>null</code> quita la cuota o el floppy; sin floppy, la llave vuelve a ser de chat normal.</td></tr>
           <tr><td><code>DELETE /clientes/:nombre</code></td><td>Revoca al cliente.</td></tr>
-          <tr><td><code>GET</code> · <code>POST /entregas</code><br><code>DELETE /entregas/:nombre</code></td><td>Órdenes de entrega única: se aparta un cliente para un correo sin que nadie vea su llave.</td></tr>
+          <tr><td><code>GET</code> · <code>POST /entregas</code><br><code>DELETE /entregas/:nombre</code></td><td>Órdenes de entrega única: se aparta un cliente para un <code>correo</code> sin que nadie vea su llave. Lleva los mismos campos que <code>POST /clientes</code>, también <code>floppy</code>.</td></tr>
         </tbody>
       </table></div>
       <div class="codigo"><pre><code><span class="p">$ </span>curl -X POST http://127.0.0.1:8066/clientes \
@@ -564,7 +564,7 @@ footer p + p { margin-top: 6px; }
     -d '{"nombre": "script", "nivel": "bajo", "por_minuto": 10, "fichas_dia": 50000}'</code></pre></div>
 
       <h3 id="entrega">Entrega única</h3>
-      <p>Para dar una llave sin pasarla por chat: la administración crea una orden para un correo, y esa persona entra a <code>/entrega</code> detrás de Cloudflare Access. Wicker verifica la firma del JWT de Access (un encabezado de correo suelto no vale), crea el cliente en ese momento y le muestra una sola vez la base de la API y la llave. Si la orden trae un token de servicio de Access, también entrega los archivos de Qwen Code listos. La orden se borra al entregarse o a las <span class="cifra">72 h</span>, y la llave nunca queda guardada en claro.</p>
+      <p>Para dar una llave sin pasarla por chat: la administración crea una orden para un correo, y esa persona entra a <code>/entrega</code> detrás de Cloudflare Access. Wicker verifica la firma del JWT de Access (un encabezado de correo suelto no vale), crea el cliente en ese momento y le muestra una sola vez la base de la API y la llave. Si la orden trae un token de servicio de Access, también entrega los archivos de Qwen Code listos. Si la llave lleva floppy, la página explica que solo contesta con citas de esa colección y, en vez de Qwen Code, da los dos encabezados de Access. La orden se borra al entregarse o a las <span class="cifra">72 h</span>, y la llave nunca queda guardada en claro.</p>
 
       <h3 id="telegram">Adaptador de Telegram</h3>
       <p>Un cliente más, con su propia llave, cuota y nivel. Pregunta a Telegram por mensajes nuevos (long polling), así que no abre puertos. Solo contesta en chats privados de una lista de IDs; a los demás no les responde. Cada chat es una conversación cuyo historial vive solo en memoria, con tope, y se borra con <code>/nuevo</code>, tras 6 horas sin mensajes o al reiniciar.</p>
