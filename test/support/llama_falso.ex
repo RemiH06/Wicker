@@ -50,8 +50,15 @@ defmodule Wicker.LlamaFalso do
 
   get "/running" do
     {_, cargados} = conn.assigns.falso.horno.()
-    json(conn, %{running: for(m <- cargados, do: %{model: m, state: "ready"})})
+    json(conn, %{running: for(m <- cargados, do: %{model: m, state: "ready", cmd: comando(m)})})
   end
+
+  # Como en `llama-swap.yaml`: el de embeddings es el único que corre solo en CPU.
+  defp comando("embeddings"),
+    do:
+      "llama-server --host 127.0.0.1\n-m models/bge-m3.gguf --embedding --device none\n-c 8192\n"
+
+  defp comando(m), do: "llama-server --host 127.0.0.1\n-m models/#{m}.gguf -ngl 99\n"
 
   get "/v1/models" do
     conn

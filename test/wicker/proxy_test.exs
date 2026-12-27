@@ -478,6 +478,23 @@ defmodule Wicker.ProxyTest do
              200
   end
 
+  test "RF-05: un modelo que corre solo en CPU no ocupa la GPU", ctx do
+    casos = [
+      {"alta", ["embeddings"], 200},
+      {"media", ["embeddings"], 200},
+      {"alta", ["embeddings", "bonsai"], 200},
+      {"alta", ["embeddings", "qwen"], 503},
+      {"ninguna", ["embeddings"], 503}
+    ]
+
+    for {marcha, cargados, esperado} <- casos do
+      url = baja(ctx, falso(horno: fn -> {marcha, cargados} end))
+
+      assert {marcha, cargados, pedir(url, "x", stream: false).status} ==
+               {marcha, cargados, esperado}
+    end
+  end
+
   # Lo de producción: en `alta`, si ya está cargado Qwen (con o sin su proyector de imágenes),
   # atiende él lo que pide `principal`.
   @relevo [{"alta", "principal", "qwen"}, {"alta", "principal", "vision"}]

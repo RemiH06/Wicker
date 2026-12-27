@@ -14,7 +14,8 @@ defmodule Wicker.Proxy do
   - RF-05: antes de formarse y otra vez con el turno en la mano (la marcha y lo
     cargado cambian mientras espera) se revisa el horno. Marcha sin modelo para lo
     pedido (`ninguna`): 503 al momento. Otro modelo cargado: 503, porque pedir el
-    suyo lo sacaría. Con la GPU vacía sí entra: cargar no saca a nadie.
+    suyo lo sacaría. Con la GPU vacía sí entra: cargar no saca a nadie. Un modelo que
+    corre solo en CPU (`embeddings`) no cuenta como cargado.
   - Relevo: si lo cargado es el `relevo` de lo pedido en esa marcha (hoy `qwen` y `vision` por
     `principal` en `alta`: lo que deja cargado un trabajo por lotes), se atiende con él en vez de
     dar 503. Tampoco saca a nadie. Queda en el registro como `relevo`.
@@ -52,6 +53,8 @@ defmodule Wicker.Proxy do
   @reintento_ocupado 30
   # Lo que dice llama-swap (v264, `fifo.go`) a quien esperaba un modelo que descargaron.
   @descargado "model unloaded"
+  # En el comando de llama-server: el modelo no toca la VRAM.
+  @solo_cpu ~r/\s(-dev|--device)\s+none\b/
 
   def modelos(conn, o) do
     peticion = Finch.build(:get, o.llama_swap <> "/v1/models", cabeceras(conn, o))
@@ -312,7 +315,9 @@ defmodule Wicker.Proxy do
       activo = perfiles["active"]
       pins = Enum.find_value(perfiles["profiles"] || [], %{}, &(&1["id"] == activo && &1["pins"]))
       quiere = Map.get(pins || %{}, modelo, modelo)
-      cargados = for m <- corriendo["running"] || [], do: m["model"]
+      # Sin `cmd` cuenta como cargado: mejor un 503 de más que sacar un modelo de la GPU.
+      cargados =
+        for m <- corriendo["running"] || [], not ((m["cmd"] || "") =~ @solo_cpu), do: m["model"]
 
       cond do
         # llama-swap manda el pin vacío ("") en la marcha sin modelo.
